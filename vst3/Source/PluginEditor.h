@@ -107,7 +107,8 @@ private:
     void openTimeMacroPopup();
     void openLevelMacroPopup();
     void openVibratoPopup();
-    void drawToolIcon(juce::Graphics& g, ToolMode t, juce::Rectangle<float> r, juce::Colour col) const;
+    void drawToolIcon(juce::Graphics& g, ToolMode t, juce::Rectangle<float> r, juce::Colour col,
+                      float strokeBoost = 0.0f) const;
     void drawOrganicBlobPath(juce::Path& path, float x, float width, float cy, float maxHalfH,
                              const std::vector<float>& peaks, float gainScale,
                              bool flatLeft, bool flatRight) const;
@@ -220,6 +221,11 @@ private:
     double dragInitViewStart = 0.0;
     float dragInitViewMinMidi = 46.0f;
     std::vector<toneblob::NoteBlob> dragInitNotes;
+    struct WorldDrawPt {
+        double timeSec = 0.0;
+        float midi = 60.0f;
+    };
+    std::vector<WorldDrawPt> drawStrokeWorld;
     std::vector<toneblob::CurveNode> drawStroke;
     juce::String dragTooltipText;
     bool showDragTooltip = false;

@@ -15,7 +15,7 @@ export interface GeneratedVstFile {
   content: string;
 }
 
-export const LATEST_VST_VERSION = '1.1.7';
+export const LATEST_VST_VERSION = '1.1.9';
 
 function sanitizeIdentifier(raw: string): string {
   const cleaned = raw
@@ -41,7 +41,7 @@ export function loadSavedVstVersion(): string {
 
 export function incrementPatchVersion(version: string): string {
   const m = version.match(/^(\d+)\.(\d+)\.(\d+)$/);
-  if (!m) return '1.1.7';
+  if (!m) return '1.1.9';
   const major = Number(m[1]);
   const minor = Number(m[2]);
   const patch = Number(m[3]) + 1;

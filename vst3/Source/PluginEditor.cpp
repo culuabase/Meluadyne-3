@@ -60,7 +60,7 @@ const bool kToolHasSub[kNumPaletteTools] = {
 
 constexpr int kPaletteRows = 3;
 constexpr int kPaletteCols = 6;
-constexpr int kPaletteCell = 38;
+constexpr int kPaletteCell = 40;
 const int kPaletteGrid[kPaletteRows][kPaletteCols] = {
     { 0,  1,  2,  3,  4,  5 },
     { 6,  7,  8,  9, 10, -1 },
@@ -280,8 +280,8 @@ void ToneBlobAudioProcessorEditor::applyTheme() {
 }
 
 void ToneBlobAudioProcessorEditor::rebuildToolCursors() {
-    const int size = 28;
-    const juce::Rectangle<float> iconRect(3.0f, 3.0f, 22.0f, 22.0f);
+    const int size = 26;
+    const juce::Rectangle<float> iconRect(1.0f, 1.0f, 24.0f, 24.0f);
     for (int i = 0; i < 14; ++i) {
         const auto tool = static_cast<ToolMode>(i);
         if (tool == ToolMode::Main) {
@@ -291,18 +291,12 @@ void ToneBlobAudioProcessorEditor::rebuildToolCursors() {
         juce::Image img(juce::Image::ARGB, size, size, true);
         {
             juce::Graphics ig(img);
-            // Crisp 8-direction white outline halo so cursor reads cleanly on both light & dark themes
-            const float offs[8][2] = {
-                { -1.2f, 0.0f }, { 1.2f, 0.0f }, { 0.0f, -1.2f }, { 0.0f, 1.2f },
-                { -0.9f, -0.9f }, { 0.9f, -0.9f }, { -0.9f, 0.9f }, { 0.9f, 0.9f }
-            };
-            for (const auto& o : offs) {
-                drawToolIcon(ig, tool, iconRect.translated(o[0], o[1]), juce::Colours::white.withAlpha(0.95f));
-            }
-            drawToolIcon(ig, tool, iconRect, juce::Colour(0xff14161b));
+            // Crisp single-pass vector halo underneath dark charcoal stroke (matches toolCursors.ts 1-to-1)
+            drawToolIcon(ig, tool, iconRect, juce::Colours::white.withAlpha(0.96f), 1.9f);
+            drawToolIcon(ig, tool, iconRect, juce::Colour(0xff14161b), 0.0f);
         }
-        const int hx = (tool == ToolMode::Draw) ? 6 : (tool == ToolMode::Zoom) ? 12 : 14;
-        const int hy = (tool == ToolMode::Draw) ? 22 : (tool == ToolMode::Zoom) ? 12 : 14;
+        const int hx = (tool == ToolMode::Draw) ? 4 : (tool == ToolMode::Zoom) ? 11 : 13;
+        const int hy = (tool == ToolMode::Draw) ? 22 : (tool == ToolMode::Zoom) ? 11 : 13;
         toolCursors[i] = juce::MouseCursor(img, hx, hy);
     }
     toolCursorsReady = true;
@@ -630,11 +624,11 @@ void ToneBlobAudioProcessorEditor::openMenuPopup(int menuIndex) {
         m.addItem(31, "Note Leveling Macro...");
         m.addItem(32, "Tail Vibrato Generator...");
     } else {
-        m.addItem(40, "MeLuadyne v1.1.7 (ARA2 VST3)", false);
+        m.addItem(40, "MeLuadyne v1.1.9 (ARA2 VST3)", false);
         m.addSeparator();
         m.addItem(41, "Right-click hold + drag: Tool Palette", false);
         m.addItem(42, "Double-click note: Snap to Scale", false);
-        m.addItem(43, "Click note: Audition Vocal Pitch", false);
+        m.addItem(43, "Double-click empty space: Vocal Play/Stop", false);
         m.addItem(44, "Ctrl/Cmd + Wheel: Zoom Time", false);
         m.addItem(45, "Shift + Wheel: Scroll Horizontal", false);
         m.addItem(46, "Pitch Tool: Drag golden arc to smooth", false);
@@ -708,8 +702,8 @@ void ToneBlobAudioProcessorEditor::openMenuPopup(int menuIndex) {
                 b.formantShift = 0.0f;
                 b.gainDb = 0.0f;
                 b.attackPct = 100.0f;
-                b.transitionMs = 20.0f;
-                b.transitionSmoothPct = 50.0f;
+                b.transitionMs = 18.0f;
+                b.transitionSmoothPct = 20.0f;
                 b.vibEnabled = false;
                 b.customCurve.clear();
             }
@@ -885,14 +879,17 @@ void ToneBlobAudioProcessorEditor::openVibratoPopup() {
 // Crisp Vector Icons matching MelodyneToolIcons.tsx 1-to-1
 // ============================================================================
 void ToneBlobAudioProcessorEditor::drawToolIcon(juce::Graphics& g, ToolMode t,
-                                                juce::Rectangle<float> r, juce::Colour col) const {
+                                                juce::Rectangle<float> r, juce::Colour col,
+                                                float strokeBoost) const {
+    const bool isHalo = strokeBoost > 0.0f;
     g.setColour(col);
     const float cx = r.getCentreX();
     const float cy = r.getCentreY();
     const float s = std::min(r.getWidth(), r.getHeight()) / 24.0f;
     auto px = [cx, s](float x) { return cx + (x - 12.0f) * s; };
     auto py = [cy, s](float y) { return cy + (y - 12.0f) * s; };
-    const juce::PathStrokeType st(std::max(1.25f, 1.85f * s), juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
+    const float baseW = std::max(1.25f, 1.85f * s) + strokeBoost;
+    const juce::PathStrokeType st(baseW, juce::PathStrokeType::curved, juce::PathStrokeType::rounded);
     juce::Path p;
 
     switch (t) {
@@ -901,78 +898,121 @@ void ToneBlobAudioProcessorEditor::drawToolIcon(juce::Graphics& g, ToolMode t,
             p.lineTo(px(12.3f), py(13.7f)); p.lineTo(px(15.0f), py(19.6f));
             p.lineTo(px(12.4f), py(20.7f)); p.lineTo(px(9.8f), py(14.8f));
             p.lineTo(px(6.5f), py(18.0f)); p.closeSubPath();
-            g.fillPath(p); return;
+            if (isHalo) g.strokePath(p, st);
+            g.fillPath(p);
+            return;
         case ToolMode::Pitch:
-            p.startNewSubPath(px(12), py(3.2f)); p.lineTo(px(12), py(7.6f));
-            p.startNewSubPath(px(9.4f), py(5.8f)); p.lineTo(px(12), py(3.2f)); p.lineTo(px(14.6f), py(5.8f));
-            p.startNewSubPath(px(12), py(20.8f)); p.lineTo(px(12), py(16.4f));
-            p.startNewSubPath(px(9.4f), py(18.2f)); p.lineTo(px(12), py(20.8f)); p.lineTo(px(14.6f), py(18.2f));
+            p.startNewSubPath(px(12.0f), py(3.0f)); p.lineTo(px(12.0f), py(7.5f));
+            p.startNewSubPath(px(9.5f), py(5.6f)); p.lineTo(px(12.0f), py(3.0f)); p.lineTo(px(14.5f), py(5.6f));
+            p.startNewSubPath(px(12.0f), py(21.0f)); p.lineTo(px(12.0f), py(16.5f));
+            p.startNewSubPath(px(9.5f), py(18.4f)); p.lineTo(px(12.0f), py(21.0f)); p.lineTo(px(14.5f), py(18.4f));
             g.strokePath(p, st);
-            g.drawEllipse(px(7.5f), py(9.4f), 9.0f * s, 5.2f * s, std::max(1.2f, 1.8f * s));
+            g.drawEllipse(px(7.6f), py(9.5f), 8.8f * s, 5.0f * s, std::max(1.2f, 1.9f * s) + strokeBoost);
             return;
         case ToolMode::Modulation:
-            p.startNewSubPath(px(12), py(3.2f)); p.lineTo(px(12), py(20.8f));
-            p.startNewSubPath(px(9.5f), py(5.6f)); p.lineTo(px(12), py(3.2f)); p.lineTo(px(14.5f), py(5.6f));
-            p.startNewSubPath(px(9.5f), py(18.4f)); p.lineTo(px(12), py(20.8f)); p.lineTo(px(14.5f), py(18.4f));
+            p.startNewSubPath(px(12.0f), py(3.0f)); p.lineTo(px(12.0f), py(21.0f));
+            p.startNewSubPath(px(9.6f), py(5.4f)); p.lineTo(px(12.0f), py(3.0f)); p.lineTo(px(14.4f), py(5.4f));
+            p.startNewSubPath(px(9.6f), py(18.6f)); p.lineTo(px(12.0f), py(21.0f)); p.lineTo(px(14.4f), py(18.6f));
             p.startNewSubPath(px(4.2f), py(13.0f));
-            p.cubicTo(px(6.5f), py(7.2f), px(9.2f), py(16.8f), px(12.0f), py(12.0f));
-            p.cubicTo(px(14.8f), py(7.2f), px(17.5f), py(16.8f), px(19.8f), py(11.0f));
-            g.strokePath(p, st); return;
+            p.cubicTo(px(6.2f), py(7.5f), px(8.5f), py(16.5f), px(12.0f), py(12.0f));
+            p.cubicTo(px(15.5f), py(7.5f), px(17.8f), py(16.5f), px(19.8f), py(11.0f));
+            g.strokePath(p, st);
+            return;
         case ToolMode::Drift:
             p.startNewSubPath(px(4.0f), py(15.2f));
-            p.cubicTo(px(7.0f), py(15.2f), px(8.8f), py(9.2f), px(12.2f), py(9.2f));
+            p.cubicTo(px(6.8f), py(15.2f), px(8.8f), py(9.2f), px(12.2f), py(9.2f));
             p.cubicTo(px(15.6f), py(9.2f), px(17.4f), py(14.8f), px(20.0f), py(14.8f));
+            // Top down-pointing arrow
             p.startNewSubPath(px(6.2f), py(4.5f)); p.lineTo(px(6.2f), py(10.5f));
+            p.startNewSubPath(px(4.4f), py(8.7f)); p.lineTo(px(6.2f), py(10.5f)); p.lineTo(px(8.0f), py(8.7f));
+            // Bottom up-pointing arrow
             p.startNewSubPath(px(17.8f), py(19.5f)); p.lineTo(px(17.8f), py(13.5f));
-            g.strokePath(p, st); return;
+            p.startNewSubPath(px(16.0f), py(15.3f)); p.lineTo(px(17.8f), py(13.5f)); p.lineTo(px(19.6f), py(15.3f));
+            g.strokePath(p, st);
+            return;
         case ToolMode::Formant:
-            p.startNewSubPath(px(3.2f), py(18.5f)); p.lineTo(px(20.8f), py(18.5f));
+            p.startNewSubPath(px(3.0f), py(18.5f)); p.lineTo(px(21.0f), py(18.5f));
             p.startNewSubPath(px(5.5f), py(18.5f)); p.lineTo(px(5.5f), py(9.5f));
             p.startNewSubPath(px(8.8f), py(18.5f)); p.lineTo(px(8.8f), py(13.0f));
             p.startNewSubPath(px(12.0f), py(18.5f)); p.lineTo(px(12.0f), py(6.5f));
             p.startNewSubPath(px(15.2f), py(18.5f)); p.lineTo(px(15.2f), py(11.5f));
             p.startNewSubPath(px(18.5f), py(18.5f)); p.lineTo(px(18.5f), py(15.0f));
-            g.strokePath(p, juce::PathStrokeType(std::max(1.3f, 2.0f * s), juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.strokePath(p, juce::PathStrokeType(std::max(1.3f, 2.0f * s) + strokeBoost,
+                                                 juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             return;
         case ToolMode::Amplitude:
-            p.startNewSubPath(px(5), py(4.5f)); p.lineTo(px(19), py(4.5f));
-            p.startNewSubPath(px(5), py(19.5f)); p.lineTo(px(19), py(19.5f));
-            p.startNewSubPath(px(12), py(7.8f)); p.lineTo(px(12), py(16.2f));
-            p.startNewSubPath(px(9.2f), py(10.3f)); p.lineTo(px(12), py(7.8f)); p.lineTo(px(14.8f), py(10.3f));
-            p.startNewSubPath(px(9.2f), py(13.7f)); p.lineTo(px(12), py(16.2f)); p.lineTo(px(14.8f), py(13.7f));
-            g.strokePath(p, st); return;
+            p.startNewSubPath(px(5.0f), py(4.0f)); p.lineTo(px(19.0f), py(4.0f));
+            p.startNewSubPath(px(5.0f), py(20.0f)); p.lineTo(px(19.0f), py(20.0f));
+            g.strokePath(p, juce::PathStrokeType(std::max(1.3f, 2.0f * s) + strokeBoost,
+                                                 juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            p.clear();
+            p.startNewSubPath(px(12.0f), py(7.5f)); p.lineTo(px(12.0f), py(16.5f));
+            p.startNewSubPath(px(9.0f), py(10.2f)); p.lineTo(px(12.0f), py(7.5f)); p.lineTo(px(15.0f), py(10.2f));
+            p.startNewSubPath(px(9.0f), py(13.8f)); p.lineTo(px(12.0f), py(16.5f)); p.lineTo(px(15.0f), py(13.8f));
+            g.strokePath(p, st);
+            return;
         case ToolMode::Sibilant:
-            for (float yy = 4.5f; yy < 19.5f; yy += 4.5f) { p.startNewSubPath(px(5.5f), py(yy)); p.lineTo(px(5.5f), py(yy + 2.2f)); }
-            p.startNewSubPath(px(11), py(4.5f)); p.lineTo(px(11), py(19.5f));
-            p.startNewSubPath(px(14.5f), py(9.2f)); p.lineTo(px(14.5f), py(14.8f));
-            p.startNewSubPath(px(17.5f), py(6.6f)); p.lineTo(px(17.5f), py(17.4f));
+            for (float yy = 4.0f; yy < 19.5f; yy += 4.2f) {
+                p.startNewSubPath(px(5.0f), py(yy));
+                p.lineTo(px(5.0f), py(std::min(20.0f, yy + 2.0f)));
+            }
+            p.startNewSubPath(px(11.0f), py(4.0f)); p.lineTo(px(11.0f), py(20.0f));
+            p.startNewSubPath(px(14.5f), py(9.0f)); p.lineTo(px(14.5f), py(15.0f));
+            p.startNewSubPath(px(17.5f), py(6.5f)); p.lineTo(px(17.5f), py(17.5f));
             p.startNewSubPath(px(20.5f), py(10.5f)); p.lineTo(px(20.5f), py(13.5f));
-            g.strokePath(p, st); return;
+            p.startNewSubPath(px(7.5f), py(12.0f)); p.lineTo(px(10.0f), py(12.0f));
+            g.strokePath(p, st);
+            return;
         case ToolMode::Timing:
+            if (isHalo) g.drawEllipse(px(9.7f), py(9.7f), 4.6f * s, 4.6f * s, strokeBoost);
             g.fillEllipse(px(9.7f), py(9.7f), 4.6f * s, 4.6f * s);
-            p.startNewSubPath(px(3.5f), py(12)); p.lineTo(px(9.2f), py(12));
-            p.startNewSubPath(px(6.2f), py(9.2f)); p.lineTo(px(3.5f), py(12)); p.lineTo(px(6.2f), py(14.8f));
-            p.startNewSubPath(px(20.5f), py(12)); p.lineTo(px(14.8f), py(12));
-            p.startNewSubPath(px(17.8f), py(9.2f)); p.lineTo(px(20.5f), py(12)); p.lineTo(px(17.8f), py(14.8f));
-            g.strokePath(p, st); return;
+            p.startNewSubPath(px(3.5f), py(12.0f)); p.lineTo(px(9.2f), py(12.0f));
+            p.startNewSubPath(px(6.0f), py(9.2f)); p.lineTo(px(3.5f), py(12.0f)); p.lineTo(px(6.0f), py(14.8f));
+            p.startNewSubPath(px(20.5f), py(12.0f)); p.lineTo(px(14.8f), py(12.0f));
+            p.startNewSubPath(px(18.0f), py(9.2f)); p.lineTo(px(20.5f), py(12.0f)); p.lineTo(px(18.0f), py(14.8f));
+            g.strokePath(p, st);
+            return;
         case ToolMode::Attack:
+            if (isHalo) g.drawEllipse(px(9.8f), py(9.8f), 4.4f * s, 4.4f * s, strokeBoost);
             g.fillEllipse(px(9.8f), py(9.8f), 4.4f * s, 4.4f * s);
-            p.startNewSubPath(px(12), py(4)); p.lineTo(px(12), py(20));
-            p.startNewSubPath(px(4), py(12)); p.lineTo(px(20), py(12));
-            g.strokePath(p, st); return;
+            p.startNewSubPath(px(12.0f), py(4.0f)); p.lineTo(px(12.0f), py(20.0f));
+            p.startNewSubPath(px(9.8f), py(6.0f)); p.lineTo(px(12.0f), py(4.0f)); p.lineTo(px(14.2f), py(6.0f));
+            p.startNewSubPath(px(9.8f), py(18.0f)); p.lineTo(px(12.0f), py(20.0f)); p.lineTo(px(14.2f), py(18.0f));
+            p.startNewSubPath(px(4.0f), py(12.0f)); p.lineTo(px(20.0f), py(12.0f));
+            p.startNewSubPath(px(6.0f), py(9.8f)); p.lineTo(px(4.0f), py(12.0f)); p.lineTo(px(6.0f), py(14.2f));
+            p.startNewSubPath(px(18.0f), py(9.8f)); p.lineTo(px(20.0f), py(12.0f)); p.lineTo(px(18.0f), py(14.2f));
+            g.strokePath(p, st);
+            return;
         case ToolMode::Split:
-            for (float yy = 4.2f; yy < 19.5f; yy += 4.6f) { p.startNewSubPath(px(12), py(yy)); p.lineTo(px(12), py(yy + 2.4f)); }
-            p.startNewSubPath(px(3.5f), py(12)); p.lineTo(px(9.0f), py(12));
-            p.startNewSubPath(px(6.2f), py(9.6f)); p.lineTo(px(9.0f), py(12)); p.lineTo(px(6.2f), py(14.4f));
-            p.startNewSubPath(px(20.5f), py(12)); p.lineTo(px(15.0f), py(12));
-            p.startNewSubPath(px(17.8f), py(9.6f)); p.lineTo(px(15.0f), py(12)); p.lineTo(px(17.8f), py(14.4f));
-            g.strokePath(p, st); return;
-        case ToolMode::Fade:
+            for (float yy = 4.0f; yy < 19.5f; yy += 4.6f) {
+                p.startNewSubPath(px(12.0f), py(yy));
+                p.lineTo(px(12.0f), py(std::min(20.0f, yy + 2.4f)));
+            }
+            p.startNewSubPath(px(3.5f), py(12.0f)); p.lineTo(px(9.0f), py(12.0f));
+            p.startNewSubPath(px(6.2f), py(9.6f)); p.lineTo(px(9.0f), py(12.0f)); p.lineTo(px(6.2f), py(14.4f));
+            p.startNewSubPath(px(20.5f), py(12.0f)); p.lineTo(px(15.0f), py(12.0f));
+            p.startNewSubPath(px(17.8f), py(9.6f)); p.lineTo(px(15.0f), py(12.0f)); p.lineTo(px(17.8f), py(14.4f));
+            g.strokePath(p, st);
+            return;
+        case ToolMode::Fade: {
+            juce::Path trap;
+            trap.startNewSubPath(px(5.5f), py(18.5f));
+            trap.lineTo(px(9.5f), py(7.0f));
+            trap.lineTo(px(14.5f), py(7.0f));
+            trap.lineTo(px(18.5f), py(18.5f));
+            if (!isHalo) {
+                juce::Path trapFill(trap);
+                trapFill.closeSubPath();
+                g.setColour(col.withMultipliedAlpha(0.14f));
+                g.fillPath(trapFill);
+                g.setColour(col);
+            }
+            g.strokePath(trap, st);
             p.startNewSubPath(px(3.5f), py(18.5f)); p.lineTo(px(20.5f), py(18.5f));
-            p.startNewSubPath(px(5.5f), py(18.5f)); p.lineTo(px(9.5f), py(7.0f));
-            p.lineTo(px(14.5f), py(7.0f)); p.lineTo(px(18.5f), py(18.5f));
             p.startNewSubPath(px(12.0f), py(7.0f)); p.lineTo(px(12.0f), py(18.5f));
-            g.strokePath(p, st); return;
+            g.strokePath(p, st);
+            return;
+        }
         case ToolMode::Draw: {
             // Pointed artist brush pointing diagonally to bottom-left tip (3.2, 20.8)
             juce::Path handle;
@@ -981,12 +1021,18 @@ void ToneBlobAudioProcessorEditor::drawToolIcon(juce::Graphics& g, ToolMode t,
             handle.lineTo(px(12.6f), py(13.4f));
             handle.lineTo(px(10.6f), py(11.4f));
             handle.closeSubPath();
+            if (!isHalo) {
+                g.setColour(col.withMultipliedAlpha(0.18f));
+                g.fillPath(handle);
+                g.setColour(col);
+            }
             g.strokePath(handle, st);
 
             juce::Path ferrule;
             ferrule.startNewSubPath(px(11.6f), py(12.4f));
             ferrule.lineTo(px(9.2f), py(14.8f));
-            g.strokePath(ferrule, juce::PathStrokeType(std::max(1.6f, 2.3f * s), juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.strokePath(ferrule, juce::PathStrokeType(std::max(1.6f, 2.3f * s) + strokeBoost,
+                                                       juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
             juce::Path tip;
             tip.startNewSubPath(px(9.6f), py(14.4f));
@@ -995,19 +1041,42 @@ void ToneBlobAudioProcessorEditor::drawToolIcon(juce::Graphics& g, ToolMode t,
             tip.cubicTo(px(5.2f), py(20.6f), px(7.4f), py(20.2f), px(8.7f), py(18.8f));
             tip.cubicTo(px(10.0f), py(17.5f), px(10.2f), py(15.8f), px(9.6f), py(14.4f));
             tip.closeSubPath();
+            if (isHalo) g.strokePath(tip, st);
             g.fillPath(tip);
             return;
         }
         case ToolMode::Pan:
-            p.addRoundedRectangle(px(6.5f), py(9.5f), 11.0f * s, 9.5f * s, 3.0f * s);
-            p.startNewSubPath(px(9.2f), py(9.5f)); p.lineTo(px(9.2f), py(5.5f));
-            p.startNewSubPath(px(12.0f), py(9.5f)); p.lineTo(px(12.0f), py(4.5f));
-            p.startNewSubPath(px(14.8f), py(9.5f)); p.lineTo(px(14.8f), py(5.8f));
-            g.strokePath(p, st); return;
+            // Authentic curved open hand matching MelodyneToolIcons.tsx 1-to-1
+            p.startNewSubPath(px(8.5f), py(12.0f));
+            p.lineTo(px(8.5f), py(6.2f));
+            p.cubicTo(px(8.5f), py(5.4f), px(9.1f), py(4.8f), px(9.9f), py(4.8f));
+            p.cubicTo(px(10.7f), py(4.8f), px(11.3f), py(5.4f), px(11.3f), py(6.2f));
+            p.lineTo(px(11.3f), py(11.0f));
+
+            p.startNewSubPath(px(11.3f), py(11.0f));
+            p.lineTo(px(11.3f), py(5.0f));
+            p.cubicTo(px(11.3f), py(4.2f), px(11.9f), py(3.6f), px(12.7f), py(3.6f));
+            p.cubicTo(px(13.5f), py(3.6f), px(14.1f), py(4.2f), px(14.1f), py(5.0f));
+            p.lineTo(px(14.1f), py(11.0f));
+
+            p.startNewSubPath(px(14.1f), py(11.0f));
+            p.lineTo(px(14.1f), py(6.3f));
+            p.cubicTo(px(14.1f), py(5.5f), px(14.7f), py(4.9f), px(15.5f), py(4.9f));
+            p.cubicTo(px(16.3f), py(4.9f), px(16.9f), py(5.5f), px(16.9f), py(6.3f));
+            p.lineTo(px(16.9f), py(13.6f));
+            p.cubicTo(px(16.9f), py(17.2f), px(14.8f), py(20.0f), px(11.8f), py(20.0f));
+            p.cubicTo(px(9.1f), py(20.0f), px(7.2f), py(18.2f), px(6.1f), py(15.6f));
+            p.lineTo(px(4.6f), py(12.2f));
+            p.cubicTo(px(4.2f), py(11.4f), px(4.8f), py(10.6f), px(5.6f), py(10.6f));
+            p.cubicTo(px(6.3f), py(10.6f), px(6.8f), py(11.0f), px(7.1f), py(11.6f));
+            p.lineTo(px(8.5f), py(13.5f));
+            g.strokePath(p, st);
+            return;
         case ToolMode::Zoom:
-            g.drawEllipse(px(5.0f), py(5.0f), 10.6f * s, 10.6f * s, std::max(1.25f, 1.85f * s));
-            p.startNewSubPath(px(14.4f), py(14.4f)); p.lineTo(px(19.8f), py(19.8f));
-            g.strokePath(p, juce::PathStrokeType(std::max(1.4f, 2.2f * s), juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.drawEllipse(px(5.0f), py(5.0f), 11.0f * s, 11.0f * s, std::max(1.25f, 1.85f * s) + strokeBoost);
+            p.startNewSubPath(px(14.8f), py(14.8f)); p.lineTo(px(20.0f), py(20.0f));
+            g.strokePath(p, juce::PathStrokeType(std::max(1.4f, 2.2f * s) + strokeBoost,
+                                                 juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             return;
     }
 }
@@ -1099,13 +1168,14 @@ void ToneBlobAudioProcessorEditor::getTransitionArcGeometry(const toneblob::Note
     const float bx2 = timeToScreenX(static_cast<double>(b.endSample) / sr, plot);
     const float aW = std::max(12.0f, ax2 - ax1);
     const float bW = std::max(12.0f, bx2 - bx1);
-    const float pullA = std::min(aW * 0.42f, 4.0f + (smoothPct / 100.0f) * std::max(22.0f, aW * 0.36f));
-    const float pullB = std::min(bW * 0.42f, 4.0f + (smoothPct / 100.0f) * std::max(22.0f, bW * 0.36f));
+    // Keep default (20%) short, calm and tight right near the note boundary
+    const float pullA = std::min(aW * 0.34f, 2.5f + (smoothPct / 100.0f) * std::max(18.0f, aW * 0.28f));
+    const float pullB = std::min(bW * 0.34f, 2.5f + (smoothPct / 100.0f) * std::max(18.0f, bW * 0.28f));
     ax = ax2 - pullA;
     ay = midiToScreenY(a.targetMidi, plot);
     bx = bx1 + pullB;
     by = midiToScreenY(b.targetMidi, plot);
-    const float tension = 0.05f + (smoothPct / 100.0f) * 0.45f;
+    const float tension = 0.04f + (smoothPct / 100.0f) * 0.38f;
     c1x = ax + (bx - ax) * (0.5f - tension * 0.65f);
     c2x = bx - (bx - ax) * (0.5f - tension * 0.65f);
 }
@@ -1402,17 +1472,18 @@ void ToneBlobAudioProcessorEditor::paintFloatingPalette(juce::Graphics& g) const
             } else {
                 juce::ColourGradient grad(juce::Colour(0xfff1f2f4), cell.getX(), cell.getY(),
                                           juce::Colour(0xffcacdd3), cell.getX(), cell.getBottom(), false);
+                grad.addColour(0.5, juce::Colour(0xffe2e4e8));
                 g.setGradientFill(grad);
                 g.fillRect(cell);
             }
             g.setColour(isAct ? juce::Colour(0xffe67e32) : juce::Colour(0xff747982));
-            g.drawRect(cell, isAct ? 1.8f : 0.9f);
-            drawToolIcon(g, toolId, cell.reduced(6.0f), isHov ? juce::Colours::white : juce::Colour(0xff17191e));
+            g.drawRect(cell, isAct ? 2.0f : 0.9f);
+            drawToolIcon(g, toolId, cell.reduced(9.0f), isHov ? juce::Colours::white : juce::Colour(0xff17191e));
 
             if (kToolHasSub[id]) {
                 juce::Path tri;
-                const float rx = cell.getRight() - 4.0f;
-                const float ry = cell.getBottom() - 4.0f;
+                const float rx = cell.getRight() - 3.5f;
+                const float ry = cell.getBottom() - 3.5f;
                 tri.startNewSubPath(rx, ry);
                 tri.lineTo(rx - 4.0f, ry);
                 tri.lineTo(rx, ry - 4.0f);
@@ -1454,7 +1525,7 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
     g.drawText("studio", getWidth() - 90, 0, 42, static_cast<int>(kMenuBarH), juce::Justification::centredLeft);
     g.setColour(isClassic ? juce::Colour(0xff727885) : juce::Colour(0xff6b7280));
     g.setFont(juce::Font(9.5f, juce::Font::plain));
-    g.drawText("v1.1.7", getWidth() - 48, 0, 40, static_cast<int>(kMenuBarH), juce::Justification::centredRight);
+    g.drawText("v1.1.9", getWidth() - 48, 0, 40, static_cast<int>(kMenuBarH), juce::Justification::centredRight);
 
     // 2. Main Toolbar (42px)
     g.setColour(isClassic ? juce::Colour(0xffd0d2d7) : juce::Colour(0xff1a1c21));
@@ -1550,7 +1621,14 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
             g.drawRect(m1.reduced(0.8f), 1.2f);
         }
         g.setColour(isClassic ? juce::Colour(0xff5c6370) : juce::Colour(0xff8b93a2));
-        g.drawEllipse(m1.getCentreX() - 5.5f, m1.getCentreY() - 3.0f, 11.0f, 6.0f, 1.2f);
+        {
+            juce::Path oval, dashedOval;
+            oval.addEllipse(m1.getCentreX() - 5.5f, m1.getCentreY() - 3.0f, 11.0f, 6.0f);
+            const float dashLen[2] = { 2.4f, 1.8f };
+            juce::PathStrokeType(1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded)
+                .createDashedStroke(dashedOval, oval, dashLen, 2);
+            g.strokePath(dashedOval, juce::PathStrokeType(1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        }
 
         // Button 2: # Scale Snap
         const auto m2 = getModeToggleRect(2);
@@ -1569,36 +1647,43 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
         g.drawVerticalLine(static_cast<int>(m2.getX()), modeBox.getY(), modeBox.getBottom());
     }
 
-    // Classic 7-Tool Beveled Strip matching TopBar.tsx
+    // Classic 7-Tool Beveled Strip matching TopBar.tsx 1-to-1
     {
         const juce::Rectangle<float> stripRect(toolStripX, kMenuBarH + 8.0f, static_cast<float>(kNumStripTools) * 27.0f, 26.0f);
-        for (int i = 0; i < kNumStripTools; ++i) {
-            const auto r = getToolButtonRect(i);
-            const bool active = (kStripOrder[i] == activeTool);
-            if (active) {
-                g.setColour(isClassic ? juce::Colours::white : juce::Colour(0xffe67e32));
-                g.fillRect(r);
-                if (isClassic) {
-                    g.setColour(juce::Colour(0xffe67e32));
-                    g.fillRect(r.getX(), r.getBottom() - 2.5f, r.getWidth(), 2.5f);
+        {
+            juce::Graphics::ScopedSaveState ss(g);
+            juce::Path clipPath;
+            clipPath.addRoundedRectangle(stripRect, 2.0f);
+            g.reduceClipRegion(clipPath);
+            for (int i = 0; i < kNumStripTools; ++i) {
+                const auto r = getToolButtonRect(i);
+                const bool active = (kStripOrder[i] == activeTool);
+                if (active) {
+                    g.setColour(isClassic ? juce::Colours::white : juce::Colour(0xffe67e32));
+                    g.fillRect(r);
+                    if (isClassic) {
+                        g.setColour(juce::Colour(0xffe67e32));
+                        g.fillRect(r.getX(), r.getBottom() - 2.5f, r.getWidth(), 2.5f);
+                    }
+                } else if (isClassic) {
+                    juce::ColourGradient tg(juce::Colour(0xfff3f4f6), r.getX(), r.getY(),
+                                              juce::Colour(0xffcccfd5), r.getX(), r.getBottom(), false);
+                    tg.addColour(0.5, juce::Colour(0xffe4e6ea));
+                    g.setGradientFill(tg);
+                    g.fillRect(r);
+                } else {
+                    g.setColour(juce::Colour(0xff20232a));
+                    g.fillRect(r);
                 }
-            } else if (isClassic) {
-                juce::ColourGradient tg(juce::Colour(0xffeff0f2), r.getX(), r.getY(),
-                                          juce::Colour(0xffcfd1d6), r.getX(), r.getBottom(), false);
-                g.setGradientFill(tg);
-                g.fillRect(r);
-            } else {
-                g.setColour(juce::Colour(0xff20232a));
-                g.fillRect(r);
+                if (i > 0) {
+                    g.setColour(isClassic ? juce::Colour(0xffabafb7) : juce::Colour(0xff343946));
+                    g.drawVerticalLine(static_cast<int>(r.getX()), r.getY(), r.getBottom());
+                }
+                const juce::Colour ic = active
+                    ? (isClassic ? juce::Colour(0xff111317) : juce::Colour(0xff131417))
+                    : (isClassic ? juce::Colour(0xff1a1d22) : juce::Colour(0xffcfd4de));
+                drawToolIcon(g, kStripOrder[i], r.reduced(5.0f, 4.5f), ic);
             }
-            if (i > 0) {
-                g.setColour(isClassic ? juce::Colour(0xffabafb7) : juce::Colour(0xff343946));
-                g.drawVerticalLine(static_cast<int>(r.getX()), r.getY(), r.getBottom());
-            }
-            const juce::Colour ic = active
-                ? (isClassic ? juce::Colour(0xff111317) : juce::Colour(0xff131417))
-                : (isClassic ? juce::Colour(0xff1a1d22) : juce::Colour(0xffcfd4de));
-            drawToolIcon(g, kStripOrder[i], r.reduced(5.0f), ic);
         }
         g.setColour(isClassic ? juce::Colour(0xff8a8e96) : juce::Colour(0xff383d49));
         g.drawRoundedRectangle(stripRect, 2.0f, 1.0f);
@@ -2122,16 +2207,16 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
                 arc.startNewSubPath(ax, ay);
                 arc.cubicTo(c1x, ay, c2x, by, bx, by);
 
-                g.setColour(isBypassed ? juce::Colour(0x6678a5dc)
-                                       : isTransHov ? juce::Colour(0xebffc832) : juce::Colour(0x7affb030));
-                g.strokePath(arc, juce::PathStrokeType(isTransHov ? 6.5f : 4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                g.setColour(isBypassed ? juce::Colour(0x5578a5dc)
+                                       : isTransHov ? juce::Colour(0xebffc832) : juce::Colour(0x52ffb030));
+                g.strokePath(arc, juce::PathStrokeType(isTransHov ? 5.8f : 2.6f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
                 g.setColour(isBypassed ? juce::Colour(0xff8ec0f0)
-                                       : isTransHov ? juce::Colour(0xfffff9c4) : juce::Colour(0xffffeb55));
-                g.strokePath(arc, juce::PathStrokeType(isTransHov ? 2.2f : 1.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                                       : isTransHov ? juce::Colour(0xfffff9c4) : juce::Colour(0xdcffdf55));
+                g.strokePath(arc, juce::PathStrokeType(isTransHov ? 2.1f : 1.15f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-                const float dr = isTransHov ? 4.2f : 2.9f;
+                const float dr = isTransHov ? 4.0f : 2.2f;
                 g.setColour(isBypassed ? juce::Colour(0x8c8ec0f0)
-                                       : isTransHov ? juce::Colour(0xfffff3a1) : juce::Colour(0x80ffd24b));
+                                       : isTransHov ? juce::Colour(0xfffff3a1) : juce::Colour(0x6effd24b));
                 g.fillEllipse(ax - dr, ay - dr, dr * 2.0f, dr * 2.0f);
                 g.fillEllipse(bx - dr, by - dr, dr * 2.0f, dr * 2.0f);
                 if (isTransHov) {
@@ -2220,22 +2305,18 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
             }
         }
 
-        // Live freehand draw stroke preview
-        if (dragKind == DragKind::DrawCurve && dragNoteIndex >= 0 && static_cast<size_t>(dragNoteIndex) < notes.size() && drawStroke.size() >= 2) {
-            const auto& b = notes[static_cast<size_t>(dragNoteIndex)];
-            const float x1 = timeToScreenX(static_cast<double>(b.startSample) / sr, plot);
-            const float x2 = timeToScreenX(static_cast<double>(b.endSample) / sr, plot);
-            const float bw = std::max(10.0f, x2 - x1);
+        // Live freehand Brush Draw stroke preview (works inside OR outside notes & across multiple notes!)
+        if (dragKind == DragKind::DrawCurve && drawStrokeWorld.size() >= 2) {
             juce::Path wp;
-            for (size_t k = 0; k < drawStroke.size(); ++k) {
-                const float px = x1 + drawStroke[k].t * bw;
-                const float py = midiToScreenY(b.targetMidi + drawStroke[k].offset, plot);
+            for (size_t k = 0; k < drawStrokeWorld.size(); ++k) {
+                const float px = timeToScreenX(drawStrokeWorld[k].timeSec, plot);
+                const float py = midiToScreenY(drawStrokeWorld[k].midi, plot);
                 if (k == 0) wp.startNewSubPath(px, py); else wp.lineTo(px, py);
             }
-            g.setColour(juce::Colour(0x73000000));
-            g.strokePath(wp, juce::PathStrokeType(4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.setColour(juce::Colour(0x80000000));
+            g.strokePath(wp, juce::PathStrokeType(4.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
             g.setColour(juce::Colours::white);
-            g.strokePath(wp, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+            g.strokePath(wp, juce::PathStrokeType(2.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
         // Split (Cut) tool crisp vertical cut guide line extending above & below semitone box
@@ -2255,10 +2336,11 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
             g.fillPath(marker);
         }
 
-        // Vovious-style On-Note Hover Tool Overlay (handles + Audition/Reset buttons)
+        // Vovious-style On-Note Hover Tool Overlay (hidden during Draw/Split/Pan/Zoom so brush always draws cleanly)
         const int vovIdx = (activeVoviousHandle != VoviousHandle::None && dragNoteIndex >= 0)
             ? dragNoteIndex : voviousNoteIndex;
-        if (!paletteOpen && activeTool != ToolMode::Split
+        if (!paletteOpen && activeTool != ToolMode::Split && activeTool != ToolMode::Draw
+            && activeTool != ToolMode::Pan && activeTool != ToolMode::Zoom
             && dragKind != DragKind::Marquee && dragKind != DragKind::DrawCurve && dragKind != DragKind::Pan
             && vovIdx >= 0 && static_cast<size_t>(vovIdx) < notes.size()) {
             paintVoviousOverlay(g, notes[static_cast<size_t>(vovIdx)], sr, plot);
@@ -2444,8 +2526,9 @@ void ToneBlobAudioProcessorEditor::mouseMove(const juce::MouseEvent& e) {
     // Sticky Vovious overlay check so user can move onto top/bottom handles & circular buttons without flicker
     VoviousHandle nextVovHandle = VoviousHandle::None;
     int nextVovNote = -1;
-    if (activeTool != ToolMode::Split && activeTool != ToolMode::Pan && activeTool != ToolMode::Zoom
-        && voviousNoteIndex >= 0 && static_cast<size_t>(voviousNoteIndex) < src->detectedNotes.size()) {
+    const bool allowVovious = (activeTool != ToolMode::Split && activeTool != ToolMode::Draw
+                               && activeTool != ToolMode::Pan && activeTool != ToolMode::Zoom);
+    if (allowVovious && voviousNoteIndex >= 0 && static_cast<size_t>(voviousNoteIndex) < src->detectedNotes.size()) {
         bool insideZone = false;
         nextVovHandle = hitTestVoviousHandle(e.position, src->detectedNotes[static_cast<size_t>(voviousNoteIndex)],
                                              sr, plot, insideZone);
@@ -2459,7 +2542,7 @@ void ToneBlobAudioProcessorEditor::mouseMove(const juce::MouseEvent& e) {
         hoverSplitX = e.position.x;
     }
 
-    if (activeTool != ToolMode::Split && activeTool != ToolMode::Pan && activeTool != ToolMode::Zoom) {
+    if (allowVovious) {
         if (nextVovHandle == VoviousHandle::None && hoveredNoteIndex >= 0) {
             nextVovNote = hoveredNoteIndex;
             bool insideZone = false;
@@ -2620,6 +2703,18 @@ void ToneBlobAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
         return;
     }
 
+    // Brush Draw tool starts ANYWHERE in the plot area — inside OR outside notes!
+    if (activeTool == ToolMode::Draw) {
+        pushUndo();
+        dragKind = DragKind::DrawCurve;
+        dragNoteIndex = -1;
+        drawStrokeWorld.clear();
+        drawStrokeWorld.push_back({ std::max(0.0, screenXToTime(e.position.x, plot)),
+                                    std::clamp(screenYToMidi(e.position.y, plot), kMinMidiLimit, kMaxMidiLimit) });
+        repaint();
+        return;
+    }
+
     // Vovious-style On-Note Hover Handles & Buttons (highest priority when hovering a note overlay)
     if (activeTool != ToolMode::Split && activeTool != ToolMode::Pan && activeTool != ToolMode::Zoom
         && voviousNoteIndex >= 0 && static_cast<size_t>(voviousNoteIndex) < src->detectedNotes.size()) {
@@ -2647,8 +2742,8 @@ void ToneBlobAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
                 b.formantShift = 0.0f;
                 b.gainDb = 0.0f;
                 b.attackPct = 100.0f;
-                b.transitionMs = 20.0f;
-                b.transitionSmoothPct = 50.0f;
+                b.transitionMs = 18.0f;
+                b.transitionSmoothPct = 20.0f;
                 b.vibEnabled = false;
                 b.customCurve.clear();
                 syncNotesToAudio();
@@ -2716,19 +2811,6 @@ void ToneBlobAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
             voviousNoteIndex = -1;
             hoveredVoviousHandle = VoviousHandle::None;
             syncNotesToAudio();
-            repaint();
-            return;
-        }
-
-        if (activeTool == ToolMode::Draw) {
-            pushUndo();
-            dragKind = DragKind::DrawCurve;
-            drawStroke.clear();
-            const float x1 = timeToScreenX(static_cast<double>(b.startSample) / sr, plot);
-            const float x2 = timeToScreenX(static_cast<double>(b.endSample) / sr, plot);
-            const float t = std::clamp((e.position.x - x1) / std::max(1.0f, x2 - x1), 0.0f, 1.0f);
-            const float mAt = screenYToMidi(e.position.y, plot);
-            drawStroke.push_back({ t, std::clamp(mAt - b.targetMidi, -4.0f, 4.0f) });
             repaint();
             return;
         }
@@ -2812,6 +2894,14 @@ void ToneBlobAudioProcessorEditor::mouseDrag(const juce::MouseEvent& e) {
         return;
     }
 
+    if (dragKind == DragKind::DrawCurve) {
+        drawStrokeWorld.push_back({ std::max(0.0, screenXToTime(e.position.x, plot)),
+                                    std::clamp(screenYToMidi(e.position.y, plot), kMinMidiLimit, kMaxMidiLimit) });
+        showDragTooltip = false;
+        repaint();
+        return;
+    }
+
     if (dragNoteIndex < 0 || static_cast<size_t>(dragNoteIndex) >= src->detectedNotes.size()) return;
     auto& b = src->detectedNotes[static_cast<size_t>(dragNoteIndex)];
     const float dy = dragStartY - e.position.y;
@@ -2873,13 +2963,6 @@ void ToneBlobAudioProcessorEditor::mouseDrag(const juce::MouseEvent& e) {
     } else if (dragKind == DragKind::Transition) {
         b.transitionSmoothPct = std::clamp(dragInitVal + dy * 0.8f, 0.0f, 100.0f);
         dragTooltipText = "Smooth " + juce::String(static_cast<int>(std::round(b.transitionSmoothPct))) + "%";
-    } else if (dragKind == DragKind::DrawCurve) {
-        const float x1 = timeToScreenX(static_cast<double>(b.startSample) / sr, plot);
-        const float x2 = timeToScreenX(static_cast<double>(b.endSample) / sr, plot);
-        const float t = std::clamp((e.position.x - x1) / std::max(1.0f, x2 - x1), 0.0f, 1.0f);
-        const float mAt = screenYToMidi(e.position.y, plot);
-        drawStroke.push_back({ t, std::clamp(mAt - b.targetMidi, -4.0f, 4.0f) });
-        showDragTooltip = false;
     }
 
     syncNotesToAudio();
@@ -2902,17 +2985,47 @@ void ToneBlobAudioProcessorEditor::mouseUp(const juce::MouseEvent& e) {
         return;
     }
 
-    if (dragKind == DragKind::DrawCurve && dragNoteIndex >= 0 && drawStroke.size() >= 2) {
+    if (dragKind == DragKind::DrawCurve && drawStrokeWorld.size() >= 2) {
         if (auto* src = getPrimaryARASource()) {
-            if (static_cast<size_t>(dragNoteIndex) < src->detectedNotes.size()) {
-                std::sort(drawStroke.begin(), drawStroke.end(), [](const auto& a, const auto& b) { return a.t < b.t; });
-                std::vector<toneblob::CurveNode> kept;
-                kept.push_back(drawStroke.front());
-                for (size_t i = 1; i + 1 < drawStroke.size(); ++i) {
-                    if (drawStroke[i].t - kept.back().t >= 0.045f) kept.push_back(drawStroke[i]);
+            const double sr = std::max(8000.0, src->getSampleRate());
+            auto sorted = drawStrokeWorld;
+            std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.timeSec < b.timeSec; });
+            const double strokeMinT = sorted.front().timeSec;
+            const double strokeMaxT = sorted.back().timeSec;
+
+            auto sampleMidiAt = [&](double tSec) -> float {
+                if (tSec <= sorted.front().timeSec) return sorted.front().midi;
+                if (tSec >= sorted.back().timeSec) return sorted.back().midi;
+                for (size_t k = 0; k + 1 < sorted.size(); ++k) {
+                    if (tSec >= sorted[k].timeSec && tSec <= sorted[k + 1].timeSec) {
+                        const double span = std::max(1e-6, sorted[k + 1].timeSec - sorted[k].timeSec);
+                        const float frac = static_cast<float>((tSec - sorted[k].timeSec) / span);
+                        return sorted[k].midi + (sorted[k + 1].midi - sorted[k].midi) * frac;
+                    }
                 }
-                if (drawStroke.back().t > kept.back().t + 0.01f) kept.push_back(drawStroke.back());
-                // Light 1-pass smoothing so freehand curves stay musical without jagged zigzags
+                return sorted.back().midi;
+            };
+
+            bool anyUpdated = false;
+            for (auto& note : src->detectedNotes) {
+                const double nStart = static_cast<double>(note.startSample) / sr;
+                const double nEnd = static_cast<double>(note.endSample) / sr;
+                const double nLen = std::max(0.01, nEnd - nStart);
+                if (strokeMaxT < nStart || strokeMinT > nEnd) continue;
+
+                const double ovStart = std::max(nStart, strokeMinT);
+                const double ovEnd = std::min(nEnd, strokeMaxT);
+                if (ovEnd - ovStart < 0.004) continue;
+
+                std::vector<toneblob::CurveNode> kept;
+                const int steps = std::clamp(static_cast<int>((ovEnd - ovStart) / 0.018) + 2, 3, 28);
+                for (int s = 0; s < steps; ++s) {
+                    const double u = static_cast<double>(s) / static_cast<double>(steps - 1);
+                    const double ts = ovStart + (ovEnd - ovStart) * u;
+                    const float tn = std::clamp(static_cast<float>((ts - nStart) / nLen), 0.0f, 1.0f);
+                    const float off = std::clamp(sampleMidiAt(ts) - note.targetMidi, -6.0f, 6.0f);
+                    kept.push_back({ tn, off });
+                }
                 if (kept.size() >= 3) {
                     std::vector<toneblob::CurveNode> sm = kept;
                     for (size_t i = 1; i + 1 < kept.size(); ++i) {
@@ -2920,10 +3033,12 @@ void ToneBlobAudioProcessorEditor::mouseUp(const juce::MouseEvent& e) {
                     }
                     kept = std::move(sm);
                 }
-                src->detectedNotes[static_cast<size_t>(dragNoteIndex)].customCurve = std::move(kept);
-                syncNotesToAudio();
+                note.customCurve = std::move(kept);
+                anyUpdated = true;
             }
+            if (anyUpdated) syncNotesToAudio();
         }
+        drawStrokeWorld.clear();
         drawStroke.clear();
     }
 
@@ -2983,6 +3098,29 @@ void ToneBlobAudioProcessorEditor::mouseDoubleClick(const juce::MouseEvent& e) {
         primarySelectedIndex = hitIdx;
         syncNotesToAudio();
         auditionNoteAt(hitIdx);
+        repaint();
+        return;
+    }
+
+    // Double-click empty space: toggle standalone vocal-only preview right at clicked position (no host music!)
+    if (plot.contains(e.position)) {
+        const bool isPreviewPlaying = src->auditionActiveFlag.load(std::memory_order_relaxed)
+            && src->auditionMode.load(std::memory_order_relaxed) == 2;
+        if (isPreviewPlaying) {
+            src->stopAudition();
+        } else {
+            const double clickSec = std::max(0.0, screenXToTime(e.position.x, plot));
+            const int64_t startSamp = static_cast<int64_t>(clickSec * sr);
+            int64_t endSamp = static_cast<int64_t>(src->getSampleLength());
+            if (!src->detectedNotes.empty()) {
+                endSamp = std::max(endSamp, src->detectedNotes.back().endSample);
+            }
+            if (startSamp < endSamp - 64) {
+                src->triggerPhrasePreview(startSamp, endSamp);
+            } else if (!src->detectedNotes.empty()) {
+                src->triggerPhrasePreview(src->detectedNotes.front().startSample, endSamp);
+            }
+        }
         repaint();
     }
 }

@@ -245,14 +245,14 @@ export function analyzeAudioBuffer(buffer: AudioBuffer): AudioAnalysisResult {
     });
   }
 
-  const rmsThreshold = Math.max(0.012, maxRms * 0.11);
+  const rmsThreshold = Math.max(0.0025, maxRms * 0.028);
 
   for (let i = 0; i < frames.length; i++) {
     const f = frames[i];
-    if (f.rms < rmsThreshold) continue;
+    if (f.rms < rmsThreshold * 0.85) continue;
     const offset = i * hopSize;
-    const res = detectYinPitch(mono, offset, windowSize, sampleRate);
-    if (res.freq >= 75 && res.freq <= 1050 && res.confidence > 0.56) {
+    const res = detectYinPitch(mono, offset, windowSize, sampleRate, 72, 1050, 0.18);
+    if (res.freq >= 72 && res.freq <= 1050 && res.confidence > 0.42) {
       const midi = freqToMidi(res.freq);
       if (midi >= MIDI_MIN - 2 && midi <= MIDI_MAX + 2) {
         f.freq = res.freq;
@@ -288,7 +288,7 @@ export function analyzeAudioBuffer(buffer: AudioBuffer): AudioAnalysisResult {
   let gapFrames = 0;
 
   const commitSegment = () => {
-    if (current.length >= 7) {
+    if (current.length >= 4) {
       rawSegments.push(current);
     }
     current = [];
@@ -297,7 +297,7 @@ export function analyzeAudioBuffer(buffer: AudioBuffer): AudioAnalysisResult {
 
   for (let i = 0; i < frames.length; i++) {
     const f = frames[i];
-    if (f.midi > 0 && f.rms >= rmsThreshold) {
+    if (f.midi > 0 && f.rms >= rmsThreshold * 0.85) {
       if (current.length === 0) {
         current.push(f);
         gapFrames = 0;
@@ -307,7 +307,7 @@ export function analyzeAudioBuffer(buffer: AudioBuffer): AudioAnalysisResult {
         const recentPitch = median(tail);
         const pitchJump = Math.abs(f.midi - recentPitch);
 
-        if (pitchJump > 0.72 && current.length >= 8) {
+        if (pitchJump > 0.82 && current.length >= 6) {
           commitSegment();
           current.push(f);
         } else {
@@ -317,7 +317,7 @@ export function analyzeAudioBuffer(buffer: AudioBuffer): AudioAnalysisResult {
       }
     } else if (current.length > 0) {
       gapFrames++;
-      if (gapFrames > 4) {
+      if (gapFrames > 8) {
         commitSegment();
       }
     }
@@ -381,12 +381,68 @@ export function analyzeAudioBuffer(buffer: AudioBuffer): AudioAnalysisResult {
       driftPct: 100,
       formantShift: 0,
       gainDb: 0,
-      transitionMs: 22,
+      transitionMs: 18,
+      transitionSmoothPct: 20,
       isSibilant,
       contour,
       waveformPeaks: normalizedPeaks,
     };
   });
+
+  // Preserve unvoiced / breathy / sibilant regions with real audio energy so NO vocal sound gets dropped
+  const isTimeCovered = (t: number) => notes.some((n) => t >= n.origStart - 0.015 && t <= n.origEnd + 0.015);
+  const nearestNoteMidi = (t: number) => {
+    if (notes.length === 0) return 60;
+    let best = notes[0];
+    let bestD = Math.abs(t - (best.origStart + best.origEnd) * 0.5);
+    for (const n of notes) {
+      const d = Math.abs(t - (n.origStart + n.origEnd) * 0.5);
+      if (d < bestD) { bestD = d; best = n; }
+    }
+    return best.origMidi;
+  };
+  let unvoiced: FramePitch[] = [];
+  const commitUnvoiced = () => {
+    if (unvoiced.length >= 4) {
+      const origStart = Math.max(0, unvoiced[0].time - 0.01);
+      const origEnd = Math.min(duration, unvoiced[unvoiced.length - 1].time + 0.015);
+      const m = nearestNoteMidi((origStart + origEnd) * 0.5);
+      const buckets = Math.max(12, Math.min(48, Math.round((origEnd - origStart) * 60)));
+      const peaks = buildWaveformPeaks(mono, sampleRate, origStart, origEnd, buckets);
+      let pMax = 0;
+      for (const p of peaks) if (p > pMax) pMax = p;
+      const normPeaks = pMax > 0.001 ? peaks.map((p) => p / Math.max(pMax, maxRms * 0.6)) : peaks;
+      notes.push({
+        id: `sib_${notes.length + 1}_${Math.round(origStart * 1000)}`,
+        origStart,
+        origEnd,
+        start: origStart,
+        end: origEnd,
+        origMidi: m,
+        targetMidi: m,
+        modulationPct: 100,
+        driftPct: 100,
+        formantShift: 0,
+        gainDb: 0,
+        transitionMs: 18,
+        transitionSmoothPct: 20,
+        isSibilant: true,
+        contour: [
+          { t: 0, origDelta: 0, amp: 0.5 },
+          { t: 1, origDelta: 0, amp: 0.5 },
+        ],
+        waveformPeaks: normPeaks,
+      });
+    }
+    unvoiced = [];
+  };
+  const unvoicedFloor = Math.max(0.002, rmsThreshold * 0.72);
+  for (const f of frames) {
+    if (f.rms >= unvoicedFloor && !isTimeCovered(f.time)) unvoiced.push(f);
+    else if (unvoiced.length > 0) commitUnvoiced();
+  }
+  commitUnvoiced();
+  notes.sort((a, b) => a.start - b.start);
 
   // Stitch overlapping or closely spaced syllables (<= 160ms) so notes stay connected like Melodyne
   for (let i = 0; i + 1 < notes.length; i++) {

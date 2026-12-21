@@ -73,7 +73,7 @@ const PRIMARY_TOOLS: Array<{ id: ToolMode; label: string; key: string }> = [
   { id: 'amplitude', label: 'Amplitude Tool', key: '4' },
   { id: 'timing', label: 'Time Tool', key: '5' },
   { id: 'split', label: 'Note Separation', key: '6' },
-  { id: 'draw', label: 'Draw Line (Vovious)', key: '7' },
+  { id: 'draw', label: 'Brush Draw', key: '7' },
 ];
 
 export const MelodyneToolbar: React.FC<MelodyneToolbarProps> = ({

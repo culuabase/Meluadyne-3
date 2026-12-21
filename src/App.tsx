@@ -939,6 +939,14 @@ export default function App() {
             setPxPerSemitone(psm);
           }}
           onOpenContextPalette={(x, y) => setContextPalette({ x, y })}
+          onDoubleClickEmpty={(time) => {
+            if (isPlaying) {
+              stopPlayback();
+            } else {
+              setPlayheadTime(time);
+              startPlaybackFrom(Math.max(0, Math.min(duration, time)));
+            }
+          }}
         />
       </main>
 

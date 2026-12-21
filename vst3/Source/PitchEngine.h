@@ -33,9 +33,9 @@ struct NoteBlob {
     float modulationPct = 100.0f;
     float formantShift = 0.0f;
     float gainDb = 0.0f;
-    float transitionSmoothPct = 50.0f;
+    float transitionSmoothPct = 20.0f;
     float attackPct = 100.0f;
-    float transitionMs = 20.0f;
+    float transitionMs = 18.0f;
     bool isSibilant = false;
 
     // Synthesized tail vibrato

@@ -222,8 +222,9 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
     if (blockStart >= 0) {
         const int64_t blockEnd = blockStart + numSamples;
 
-        if (shouldRenderRegion && expectedNextBlockStart >= 0 && std::abs(blockStart - expectedNextBlockStart) > 4) {
-            // Transport jumped/seeked — flush stale pitch-engine grain buffers cleanly
+        const int64_t seekThreshold = std::max<int64_t>(2048, static_cast<int64_t>(numSamples) * 4);
+        if (shouldRenderRegion && expectedNextBlockStart >= 0 && std::abs(blockStart - expectedNextBlockStart) > seekThreshold) {
+            // Transport genuinely jumped/seeked — flush stale pitch-engine grain buffers cleanly
             pitchEngine.reset();
         }
 

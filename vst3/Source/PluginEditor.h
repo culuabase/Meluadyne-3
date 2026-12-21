@@ -208,9 +208,14 @@ private:
     std::vector<std::vector<toneblob::NoteBlob>> undoStack;
     std::vector<std::vector<toneblob::NoteBlob>> redoStack;
 
-    // Remembered host BPM & audition dedupe
+    // Remembered host BPM, audition dedupe & idle repaint guard
     double hostBpm = 120.0;
     float lastAuditionMidi = -999.0f;
+    int64_t lastTimerPh = -2;
+    int64_t lastTimerPrevPh = -2;
+    int lastTimerBpm = -1;
+    size_t lastTimerNoteCount = 0;
+    bool lastTimerAudition = false;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ToneBlobAudioProcessorEditor)
 };

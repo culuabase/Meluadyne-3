@@ -546,6 +546,60 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
       }
     }
 
+    // 2.8. Melodyne Gray Metallic Note Target Boxes & Vertical Cut Lines (Pitch & Split tools)
+    if (tool === 'pitch' || tool === 'split') {
+      const boxH = Math.max(10, pxPerSemitone);
+      const cutExt = Math.max(9, pxPerSemitone * 0.52);
+      for (const note of notes) {
+        const x = timeToScreenX(note.start);
+        const bw = Math.max(12, (note.end - note.start) * pxPerSecond);
+        if (x + bw < KEYBOARD_WIDTH - 12 || x > w + 12) continue;
+
+        const isSel = selectedIds.has(note.id);
+        const rowCenter = midiToScreenY(Math.round(note.targetMidi));
+        const boxTop = rowCenter - boxH * 0.5;
+
+        const grad = ctx.createLinearGradient(x, boxTop, x, boxTop + boxH);
+        if (isClassic) {
+          grad.addColorStop(0, isSel ? '#c9cdd5' : '#d2d5dc');
+          grad.addColorStop(0.55, isSel ? '#eaecf0' : '#f5f6f8');
+          grad.addColorStop(1, isSel ? '#dfe2e8' : '#eceef2');
+        } else {
+          grad.addColorStop(0, isSel ? '#343a47' : '#272c36');
+          grad.addColorStop(1, isSel ? '#232732' : '#1b1f27');
+        }
+        ctx.fillStyle = grad;
+        ctx.fillRect(x, boxTop, bw, boxH);
+
+        ctx.strokeStyle = isClassic
+          ? isSel
+            ? '#2f343d'
+            : '#5b6069'
+          : isSel
+            ? '#8e98ab'
+            : '#4a5160';
+        ctx.lineWidth = isSel ? 1.15 : 0.85;
+        ctx.strokeRect(x + 0.5, boxTop + 0.5, Math.max(1, bw - 1), Math.max(1, boxH - 1));
+
+        const showL = tool === 'split' || flatLeftSet.has(note.id);
+        const showR = tool === 'split' || flatRightSet.has(note.id);
+        ctx.strokeStyle = isClassic ? '#5a5f68' : '#8f97a8';
+        ctx.lineWidth = 1;
+        if (showL) {
+          ctx.beginPath();
+          ctx.moveTo(x + 0.5, boxTop - cutExt);
+          ctx.lineTo(x + 0.5, boxTop + boxH + cutExt);
+          ctx.stroke();
+        }
+        if (showR) {
+          ctx.beginPath();
+          ctx.moveTo(x + bw + 0.5, boxTop - cutExt);
+          ctx.lineTo(x + bw + 0.5, boxTop + boxH + cutExt);
+          ctx.stroke();
+        }
+      }
+    }
+
     // 3. Draw Organic Melodyne Thermal Blobs (Yellow-White Core -> Orange -> Crimson-Magenta!)
     for (const note of notes) {
       const x = timeToScreenX(note.start);
@@ -957,19 +1011,34 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
       ctx.restore();
     }
 
-    // Split tool cursor guide line inside hovered blob
+    // Split (Cut) tool crisp vertical cut guide line extending above & below semitone box
     for (const note of notes) {
       if (tool === 'split' && hoverSplitPos && hoverSplitPos.noteId === note.id) {
-        const cy = midiToScreenY(note.targetMidi);
-        const maxHalfH = Math.max(18, pxPerSemitone * 1.24);
+        const rowCenter = midiToScreenY(Math.round(note.targetMidi));
+        const cutExt = Math.max(11, pxPerSemitone * 0.62);
+        const yTopCut = rowCenter - pxPerSemitone * 0.5 - cutExt;
+        const yBotCut = rowCenter + pxPerSemitone * 0.5 + cutExt;
+        const sx = hoverSplitPos.x;
         ctx.save();
-        ctx.setLineDash([4, 3]);
-        ctx.strokeStyle = isClassic ? '#1f2329' : '#ffffff';
-        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = isClassic ? '#1e2228' : '#ffffff';
+        ctx.lineWidth = 1.4;
         ctx.beginPath();
-        ctx.moveTo(hoverSplitPos.x, cy - maxHalfH);
-        ctx.lineTo(hoverSplitPos.x, cy + maxHalfH);
+        ctx.moveTo(sx, yTopCut);
+        ctx.lineTo(sx, yBotCut);
         ctx.stroke();
+        ctx.fillStyle = '#e67e32';
+        ctx.beginPath();
+        ctx.moveTo(sx, yTopCut + 4.5);
+        ctx.lineTo(sx - 3.6, yTopCut);
+        ctx.lineTo(sx + 3.6, yTopCut);
+        ctx.closePath();
+        ctx.fill();
+        ctx.beginPath();
+        ctx.moveTo(sx, yBotCut - 4.5);
+        ctx.lineTo(sx - 3.6, yBotCut);
+        ctx.lineTo(sx + 3.6, yBotCut);
+        ctx.closePath();
+        ctx.fill();
         ctx.restore();
       }
     }

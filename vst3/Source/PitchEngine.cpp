@@ -458,9 +458,9 @@ int OfflinePitchEngine::findAlignedGrainOffset(int nominalCenter, int outBase, f
     int bestOff = 0;
     float bestCorr = -1.0e9f;
 
-    for (int off = -maxShift; off <= maxShift; off += 2) {
+    for (int off = -maxShift; off <= maxShift; off += 4) {
         float dot = 0.0f, eA = 0.0f, eB = 0.0f;
-        for (int k = 0; k < ovLen; k += 2) {
+        for (int k = 0; k < ovLen; k += 4) {
             const int dst = (outBase + k) % ringSize;
             const float nrm = normRing[static_cast<size_t>(dst)];
             const float prevSample = nrm > 1.0e-4f ? outputRing[static_cast<size_t>(dst)] / nrm : 0.0f;
@@ -571,6 +571,25 @@ void OfflinePitchEngine::process(float* buffer, int numSamples, const PitchParam
         (std::abs(targetFormant) > 0.05f)
     );
     const float desiredWet = needPitch ? params.mix : 0.0f;
+    const bool fastBypass = !needPitch && smoothedWetMix < 0.001f && std::abs(smoothedShiftSemitones) < 0.02f;
+
+    if (fastBypass) {
+        // Keep inputRing warm for instant click-free pitch onset while avoiding all grain CPU work!
+        for (int i = 0; i < numSamples; ++i) {
+            const float dry = buffer[i];
+            inputRing[static_cast<size_t>(writePos)] = dry;
+            outputRing[static_cast<size_t>(writePos)] = 0.0f;
+            normRing[static_cast<size_t>(writePos)] = 0.0f;
+            smoothedGainLin += (targetGainLin - smoothedGainLin) * 0.008f;
+            smoothedWetMix = 0.0f;
+            smoothedShiftSemitones = 0.0f;
+            float out = dry * smoothedGainLin;
+            if (!std::isfinite(out)) out = 0.0f;
+            buffer[i] = std::clamp(out, -1.5f, 1.5f);
+            writePos = (writePos + 1) % ringSize;
+        }
+        return;
+    }
 
     for (int i = 0; i < numSamples; ++i) {
         const float dry = buffer[i];
@@ -602,11 +621,13 @@ void OfflinePitchEngine::process(float* buffer, int numSamples, const PitchParam
 
             const float clampedShift = std::clamp(smoothedShiftSemitones, -24.0f, 24.0f);
             const float pitchRatio = std::pow(2.0f, clampedShift / 12.0f);
-            const int maxAlignShift = std::min(static_cast<int>(sr * 0.008), hopSize);
+            const int maxAlignShift = std::min(static_cast<int>(sr * 0.005), hopSize);
             const int causalMargin = static_cast<int>(static_cast<float>(grainSize) * 0.5f * std::max(1.0f, pitchRatio)) + maxAlignShift + 4;
             const int nominalCenter = (writePos - std::min(causalMargin, ringSize / 2) + ringSize) % ringSize;
             const int outBase = writePos;
-            const int alignedOff = findAlignedGrainOffset(nominalCenter, outBase, pitchRatio, maxAlignShift);
+            const int alignedOff = (std::abs(clampedShift) >= 0.08f)
+                ? findAlignedGrainOffset(nominalCenter, outBase, pitchRatio, maxAlignShift)
+                : 0;
             const int srcCenter = (nominalCenter + alignedOff + ringSize) % ringSize;
 
             for (int g = 0; g < grainSize; ++g) {
@@ -621,7 +642,7 @@ void OfflinePitchEngine::process(float* buffer, int numSamples, const PitchParam
 
         const int readPos = writePos;
         const float nrm = normRing[static_cast<size_t>(readPos)];
-        float wet = nrm > 0.12f ? outputRing[static_cast<size_t>(readPos)] / nrm : dry;
+        float wet = nrm > 0.35f ? outputRing[static_cast<size_t>(readPos)] / nrm : dry;
         outputRing[static_cast<size_t>(readPos)] = 0.0f;
         normRing[static_cast<size_t>(readPos)] = 0.0f;
 

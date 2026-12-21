@@ -277,6 +277,7 @@ void ToneBlobAudioProcessorEditor::applyTheme() {
 }
 
 void ToneBlobAudioProcessorEditor::timerCallback() {
+    bool needsRepaint = false;
     auto* src = getPrimaryARASource();
     if (src != nullptr) {
         hostBpm = std::clamp(src->lastHostBpm.load(std::memory_order_relaxed), 40.0, 240.0);
@@ -287,12 +288,28 @@ void ToneBlobAudioProcessorEditor::timerCallback() {
                 fitViewToClip();
                 autoFitted = true;
             }
+            needsRepaint = true;
         } else if (!autoFitted && src->isAnalyzed && !src->detectedNotes.empty()) {
             fitViewToClip();
             autoFitted = true;
+            needsRepaint = true;
+        }
+        const int64_t ph = src->lastPlayheadSample.load(std::memory_order_relaxed);
+        const int64_t pph = src->previewPlayheadSample.load(std::memory_order_relaxed);
+        const int bpmInt = static_cast<int>(std::round(hostBpm));
+        const bool aud = src->auditionActiveFlag.load(std::memory_order_relaxed);
+        const size_t nCnt = src->detectedNotes.size();
+        if (ph != lastTimerPh || pph != lastTimerPrevPh || bpmInt != lastTimerBpm
+            || nCnt != lastTimerNoteCount || aud != lastTimerAudition) {
+            lastTimerPh = ph;
+            lastTimerPrevPh = pph;
+            lastTimerBpm = bpmInt;
+            lastTimerNoteCount = nCnt;
+            lastTimerAudition = aud;
+            needsRepaint = true;
         }
     }
-    repaint();
+    if (needsRepaint) repaint();
 }
 
 ToneBlobARAAudioSource* ToneBlobAudioProcessorEditor::getPrimaryARASource() const noexcept {
@@ -530,7 +547,7 @@ void ToneBlobAudioProcessorEditor::openMenuPopup(int menuIndex) {
         m.addItem(31, "Note Leveling Macro...");
         m.addItem(32, "Tail Vibrato Generator...");
     } else {
-        m.addItem(40, "MeLuadyne v1.1.3 (ARA2 VST3)", false);
+        m.addItem(40, "MeLuadyne v1.1.4 (ARA2 VST3)", false);
         m.addSeparator();
         m.addItem(41, "Right-click hold + drag: Tool Palette", false);
         m.addItem(42, "Double-click note: Snap to Scale", false);
@@ -1127,7 +1144,7 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
     g.drawText("studio", getWidth() - 90, 0, 42, static_cast<int>(kMenuBarH), juce::Justification::centredLeft);
     g.setColour(isClassic ? juce::Colour(0xff727885) : juce::Colour(0xff6b7280));
     g.setFont(juce::Font(9.5f, juce::Font::plain));
-    g.drawText("v1.1.3", getWidth() - 48, 0, 40, static_cast<int>(kMenuBarH), juce::Justification::centredRight);
+    g.drawText("v1.1.4", getWidth() - 48, 0, 40, static_cast<int>(kMenuBarH), juce::Justification::centredRight);
 
     // 2. Main Toolbar (42px)
     g.setColour(isClassic ? juce::Colour(0xffd0d2d7) : juce::Colour(0xff1a1c21));
@@ -1595,6 +1612,57 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
             if (gapSec < 0.08) { flatR[i] = true; flatL[i + 1] = true; }
         }
 
+        // 6. Melodyne Gray Metallic Target Boxes (Pitch & Split tools) & Vertical Cut Lines
+        if (activeTool == ToolMode::Pitch || activeTool == ToolMode::Split) {
+            const float boxH = std::max(10.0f, laneH);
+            const float cutExt = std::max(9.0f, laneH * 0.52f);
+            for (size_t i = 0; i < notes.size(); ++i) {
+                const auto& b = notes[i];
+                const float x1 = timeToScreenX(static_cast<double>(b.startSample) / sr, plot);
+                const float x2 = timeToScreenX(static_cast<double>(b.endSample) / sr, plot);
+                const float bw = std::max(10.0f, x2 - x1);
+                if (x1 + bw < plot.getX() - 12.0f || x1 > plot.getRight() + 12.0f) continue;
+
+                const bool isSel = selectedNoteIndices.count(static_cast<int>(i)) > 0;
+                const float snappedRow = std::round(b.targetMidi);
+                const float rowCenter = midiToScreenY(snappedRow, plot);
+                const float boxTop = rowCenter - boxH * 0.5f;
+                const juce::Rectangle<float> boxRect(x1, boxTop, bw, boxH);
+
+                // Soft silver-gray metallic vertical gradient matching Melodyne screenshot
+                if (isClassic) {
+                    juce::ColourGradient bg(
+                        isSel ? juce::Colour(0xffc9cdd5) : juce::Colour(0xffd2d5dc), x1, boxTop,
+                        isSel ? juce::Colour(0xffdfe2e8) : juce::Colour(0xffeceef2), x1, boxTop + boxH, false);
+                    bg.addColour(0.55, isSel ? juce::Colour(0xffeaecf0) : juce::Colour(0xfff5f6f8));
+                    g.setGradientFill(bg);
+                } else {
+                    juce::ColourGradient bg(
+                        isSel ? juce::Colour(0xff343a47) : juce::Colour(0xff272c36), x1, boxTop,
+                        isSel ? juce::Colour(0xff232732) : juce::Colour(0xff1b1f27), x1, boxTop + boxH, false);
+                    g.setGradientFill(bg);
+                }
+                g.fillRect(boxRect);
+
+                // Crisp 1px border around gray note box
+                g.setColour(isClassic
+                    ? (isSel ? juce::Colour(0xff2f343d) : juce::Colour(0xff5b6069))
+                    : (isSel ? juce::Colour(0xff8e98ab) : juce::Colour(0xff4a5160)));
+                g.drawRect(boxRect, isSel ? 1.15f : 0.85f);
+
+                // Vertical thin dark-gray cut/separation lines extending ABOVE & BELOW semitone box
+                const bool showLeftCut = (activeTool == ToolMode::Split) || flatL[i];
+                const bool showRightCut = (activeTool == ToolMode::Split) || flatR[i];
+                g.setColour(isClassic ? juce::Colour(0xff5a5f68) : juce::Colour(0xff8f97a8));
+                if (showLeftCut) {
+                    g.drawLine(x1, boxTop - cutExt, x1, boxTop + boxH + cutExt, 1.0f);
+                }
+                if (showRightCut) {
+                    g.drawLine(x1 + bw, boxTop - cutExt, x1 + bw, boxTop + boxH + cutExt, 1.0f);
+                }
+            }
+        }
+
         // 6A. Organic Melodyne Thermal Blobs
         for (size_t i = 0; i < notes.size(); ++i) {
             const auto& b = notes[i];
@@ -1860,12 +1928,21 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
             g.strokePath(wp, juce::PathStrokeType(2.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
         }
 
-        // Split tool hover guide line
+        // Split (Cut) tool crisp vertical cut guide line extending above & below semitone box
         if (activeTool == ToolMode::Split && hoverSplitNote >= 0 && static_cast<size_t>(hoverSplitNote) < notes.size()) {
-            const float cy = midiToScreenY(notes[static_cast<size_t>(hoverSplitNote)].targetMidi, plot);
-            g.setColour(isClassic ? juce::Colour(0xff1f2329) : juce::Colours::white);
-            const float dash[2] = { 4.0f, 3.0f };
-            g.drawDashedLine(juce::Line<float>(hoverSplitX, cy - maxHalfH, hoverSplitX, cy + maxHalfH), dash, 2, 1.5f);
+            const float rowCenter = midiToScreenY(std::round(notes[static_cast<size_t>(hoverSplitNote)].targetMidi), plot);
+            const float cutExt = std::max(11.0f, laneH * 0.62f);
+            const float yTopCut = rowCenter - laneH * 0.5f - cutExt;
+            const float yBotCut = rowCenter + laneH * 0.5f + cutExt;
+            g.setColour(isClassic ? juce::Colour(0xff1e2228) : juce::Colours::white);
+            g.drawLine(hoverSplitX, yTopCut, hoverSplitX, yBotCut, 1.4f);
+
+            // Tiny crisp cut triangles at top & bottom (authentic Melodyne Note Separation marker)
+            juce::Path marker;
+            marker.addTriangle(hoverSplitX, yTopCut + 4.5f, hoverSplitX - 3.6f, yTopCut, hoverSplitX + 3.6f, yTopCut);
+            marker.addTriangle(hoverSplitX, yBotCut - 4.5f, hoverSplitX - 3.6f, yBotCut, hoverSplitX + 3.6f, yBotCut);
+            g.setColour(juce::Colour(0xffe67e32));
+            g.fillPath(marker);
         }
 
         // Marquee selection box
@@ -2406,6 +2483,34 @@ void ToneBlobAudioProcessorEditor::mouseDoubleClick(const juce::MouseEvent& e) {
     const auto plot = getEditorPlotBounds();
     const double sr = std::max(8000.0, src->getSampleRate());
     const auto params = audioProcessor.readPitchParams();
+
+    // In Split (Cut) tool, double-clicking on a vertical cut seam merges adjacent split notes back together!
+    if (activeTool == ToolMode::Split && src->detectedNotes.size() >= 2 && plot.contains(e.position)) {
+        for (size_t i = 0; i + 1 < src->detectedNotes.size(); ++i) {
+            const auto& a = src->detectedNotes[i];
+            const auto& b = src->detectedNotes[i + 1];
+            const double gapSec = static_cast<double>(b.startSample - a.endSample) / sr;
+            if (gapSec > 0.08) continue;
+            const float seamX = timeToScreenX(static_cast<double>(a.endSample) / sr, plot);
+            const float seamY = 0.5f * (midiToScreenY(a.targetMidi, plot) + midiToScreenY(b.targetMidi, plot));
+            if (std::abs(e.position.x - seamX) <= 8.0f && std::abs(e.position.y - seamY) <= 36.0f) {
+                pushUndo();
+                auto& merged = src->detectedNotes[i];
+                merged.endSample = b.endSample;
+                merged.origEndSample = std::max(merged.origEndSample, b.origEndSample);
+                merged.envPeaks.insert(merged.envPeaks.end(), b.envPeaks.begin(), b.envPeaks.end());
+                merged.contour.insert(merged.contour.end(), b.contour.begin(), b.contour.end());
+                src->detectedNotes.erase(src->detectedNotes.begin() + static_cast<std::ptrdiff_t>(i + 1));
+                selectedNoteIndices.clear();
+                selectedNoteIndices.insert(static_cast<int>(i));
+                primarySelectedIndex = static_cast<int>(i);
+                syncNotesToAudio();
+                repaint();
+                return;
+            }
+        }
+    }
+
     int edge = 0;
     const int hitIdx = hitTestNoteAt(e.position, src->detectedNotes, plot, sr, edge);
     if (hitIdx >= 0) {

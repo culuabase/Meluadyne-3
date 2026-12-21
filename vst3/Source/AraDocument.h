@@ -144,6 +144,12 @@ private:
     ToneBlobARAAudioSource::AudioPtr cachedAudio;
     ToneBlobARAAudioSource* cachedSourcePtr = nullptr;
 
+    // Audio-thread playback state (prevents buzzing on stop & clicks on seek/stop)
+    bool wasRenderingRegions = false;
+    int64_t expectedNextBlockStart = -1;
+    float lastOutSample[2] = { 0.0f, 0.0f };
+    float lastAuditionSample = 0.0f;
+
     // Audio-thread audition playback cursor
     uint32_t seenAuditionSeq = 0;
     int activeAuditionMode = 0;
@@ -152,7 +158,6 @@ private:
     float auditionShift = 0.0f;
     float auditionFormant = 0.0f;
     float auditionGainDb = 0.0f;
-    int auditionFadeRemaining = 0;
     int auditionTotalLen = 1;
 };
 

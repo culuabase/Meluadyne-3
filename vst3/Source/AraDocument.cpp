@@ -166,6 +166,10 @@ void ToneBlobARAPlaybackRenderer::prepareToPlay(double sampleRate,
     const int allocSamples = std::max(2048, maximumSamplesPerBlock * 4);
     tempRegionBuffer.setSize(allocCh, allocSamples);
     tempAuditionBuffer.setSize(1, allocSamples);
+    wasRenderingRegions = false;
+    expectedNextBlockStart = -1;
+    lastOutSample[0] = lastOutSample[1] = 0.0f;
+    lastAuditionSample = 0.0f;
     seenAuditionSeq = 0;
     activeAuditionMode = 0;
 }
@@ -178,11 +182,15 @@ void ToneBlobARAPlaybackRenderer::releaseResources() {
     cachedNotes.reset();
     cachedAudio.reset();
     cachedSourcePtr = nullptr;
+    wasRenderingRegions = false;
+    expectedNextBlockStart = -1;
+    lastOutSample[0] = lastOutSample[1] = 0.0f;
+    lastAuditionSample = 0.0f;
     activeAuditionMode = 0;
 }
 
 bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
-                                               juce::AudioProcessor::Realtime /*realtime*/,
+                                               juce::AudioProcessor::Realtime realtime,
                                                const juce::AudioPlayHead::PositionInfo& positionInfo) noexcept {
     const int numSamples = buffer.getNumSamples();
     if (numSamples <= 0) return true;
@@ -196,6 +204,8 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
         blockStart = static_cast<int64_t>(std::llround(*timeInSec * currentSampleRate));
     }
     const bool isHostPlaying = positionInfo.getIsPlaying();
+    const bool isOffline = (realtime == juce::AudioProcessor::Realtime::no);
+    const bool shouldRenderRegion = (blockStart >= 0) && (isHostPlaying || isOffline);
     const auto bpmOpt = positionInfo.getBpm();
     const auto tsOpt = positionInfo.getTimeSignature();
 
@@ -207,9 +217,33 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
 
     ToneBlobARAAudioSource* activeSource = nullptr;
 
-    // 1. Render all overlapping ARA playback regions (from lock-free RAM cache when available!)
+    // 1. Update host metadata & playhead, and ONLY render vocal regions when playing or exporting offline!
+    // (Rendering while stopped repeats the same 512-sample slice forever and causes a loud ~94 Hz buzz!)
     if (blockStart >= 0) {
         const int64_t blockEnd = blockStart + numSamples;
+
+        if (shouldRenderRegion && expectedNextBlockStart >= 0 && std::abs(blockStart - expectedNextBlockStart) > 4) {
+            // Transport jumped/seeked — flush stale pitch-engine grain buffers cleanly
+            pitchEngine.reset();
+        }
+
+        if (!shouldRenderRegion && wasRenderingRegions) {
+            // Smooth 2.6ms decay tail on the exact block when user hits Stop so there is zero click or buzz
+            const int fadeLen = std::min(numSamples, 128);
+            const int outCh = std::min(2, buffer.getNumChannels());
+            for (int ch = 0; ch < outCh; ++ch) {
+                float* dst = buffer.getWritePointer(ch);
+                const float startVal = lastOutSample[ch];
+                for (int i = 0; i < fadeLen; ++i) {
+                    const float g = 1.0f - static_cast<float>(i + 1) / static_cast<float>(fadeLen);
+                    dst[i] = startVal * g * g;
+                }
+            }
+            pitchEngine.reset();
+            lastOutSample[0] = lastOutSample[1] = 0.0f;
+            wasRenderingRegions = false;
+            expectedNextBlockStart = -1;
+        }
 
         for (auto* region : getPlaybackRegions()) {
             if (region == nullptr) continue;
@@ -241,7 +275,7 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
             const int64_t regStart = regionRange.getStart();
             const int64_t regEnd = regionRange.getEnd();
 
-            // Always update playhead for the host timeline when inside or near this clip
+            // Always sync orange playhead with Cubase cursor (both playing and stopped!)
             const double srcSr = source->getSampleRate() > 8000.0 ? source->getSampleRate() : currentSampleRate;
             const double srRatio = srcSr / currentSampleRate;
             if (tbSrc != nullptr && blockEnd > regStart && blockStart < regEnd) {
@@ -250,6 +284,7 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
                 tbSrc->lastPlayheadSample.store(phSrc, std::memory_order_relaxed);
             }
 
+            if (!shouldRenderRegion) continue;
             if (regEnd <= blockStart || regStart >= blockEnd) continue;
 
             const int64_t overlapStart = std::max(blockStart, regStart);
@@ -336,6 +371,21 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
                 buffer.addFrom(ch, dstOffset, tempRegionBuffer, 0, 0, count);
             }
         }
+
+        if (shouldRenderRegion) {
+            wasRenderingRegions = true;
+            expectedNextBlockStart = blockEnd;
+            const int chCount = std::min(2, buffer.getNumChannels());
+            for (int ch = 0; ch < chCount; ++ch) {
+                lastOutSample[ch] = buffer.getSample(ch, numSamples - 1);
+            }
+            if (chCount == 1) lastOutSample[1] = lastOutSample[0];
+        }
+    } else if (wasRenderingRegions) {
+        pitchEngine.reset();
+        lastOutSample[0] = lastOutSample[1] = 0.0f;
+        wasRenderingRegions = false;
+        expectedNextBlockStart = -1;
     }
 
     // 2. Real-time in-editor Note Audition & Phrase Preview playback (works even when Cubase transport is stopped!)
@@ -347,15 +397,29 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
         const uint32_t seq = activeSource->auditionSeq.load(std::memory_order_acquire);
         if (seq != seenAuditionSeq) {
             seenAuditionSeq = seq;
-            activeAuditionMode = activeSource->auditionMode.load(std::memory_order_relaxed);
+            const int nextMode = activeSource->auditionMode.load(std::memory_order_relaxed);
+            const bool startingFresh = (activeAuditionMode == 0 && nextMode != 0);
+            activeAuditionMode = nextMode;
             auditionCursor = activeSource->auditionStartSample.load(std::memory_order_relaxed);
             auditionEnd = activeSource->auditionEndSample.load(std::memory_order_relaxed);
             auditionShift = activeSource->auditionShiftSemi.load(std::memory_order_relaxed);
             auditionFormant = activeSource->auditionFormant.load(std::memory_order_relaxed);
             auditionGainDb = activeSource->auditionGainDb.load(std::memory_order_relaxed);
             auditionTotalLen = static_cast<int>(std::max<int64_t>(1, auditionEnd - auditionCursor));
-            auditionFadeRemaining = std::min(auditionTotalLen, 512);
-            auditionEngine.reset();
+            if (startingFresh || activeAuditionMode == 0) {
+                auditionEngine.reset();
+                if (activeAuditionMode == 0 && std::abs(lastAuditionSample) > 1e-5f) {
+                    const int fadeLen = std::min(numSamples, 128);
+                    for (int ch = 0; ch < buffer.getNumChannels(); ++ch) {
+                        float* dst = buffer.getWritePointer(ch);
+                        for (int i = 0; i < fadeLen; ++i) {
+                            const float g = 1.0f - static_cast<float>(i + 1) / static_cast<float>(fadeLen);
+                            dst[i] += lastAuditionSample * g * g;
+                        }
+                    }
+                    lastAuditionSample = 0.0f;
+                }
+            }
         }
 
         // Stop phrase preview automatically if Cubase transport starts playing to avoid double voice
@@ -363,6 +427,8 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
             activeAuditionMode = 0;
             activeSource->auditionActiveFlag.store(false, std::memory_order_relaxed);
             activeSource->previewPlayheadSample.store(-1, std::memory_order_relaxed);
+            auditionEngine.reset();
+            lastAuditionSample = 0.0f;
         }
 
         if (activeAuditionMode != 0 && cachedAudio != nullptr && numSamples <= tempAuditionBuffer.getNumSamples()) {
@@ -371,6 +437,8 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
                 activeAuditionMode = 0;
                 activeSource->auditionActiveFlag.store(false, std::memory_order_relaxed);
                 activeSource->previewPlayheadSample.store(-1, std::memory_order_relaxed);
+                auditionEngine.reset();
+                lastAuditionSample = 0.0f;
             } else {
                 const int avail = static_cast<int>(std::min<int64_t>(numSamples, std::min(auditionEnd, cacheLen) - auditionCursor));
                 if (avail > 0) {
@@ -424,6 +492,7 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
                     }
 
                     auditionEngine.process(dst, avail, localParams, true, useShift, useFormant, useGain);
+                    lastAuditionSample = dst[avail - 1];
 
                     for (int ch = 0; ch < buffer.getNumChannels(); ++ch) {
                         buffer.addFrom(ch, 0, tempAuditionBuffer, 0, 0, avail);

@@ -530,7 +530,7 @@ void ToneBlobAudioProcessorEditor::openMenuPopup(int menuIndex) {
         m.addItem(31, "Note Leveling Macro...");
         m.addItem(32, "Tail Vibrato Generator...");
     } else {
-        m.addItem(40, "MeLuadyne v1.1.2 (ARA2 VST3)", false);
+        m.addItem(40, "MeLuadyne v1.1.3 (ARA2 VST3)", false);
         m.addSeparator();
         m.addItem(41, "Right-click hold + drag: Tool Palette", false);
         m.addItem(42, "Double-click note: Snap to Scale", false);
@@ -1127,7 +1127,7 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
     g.drawText("studio", getWidth() - 90, 0, 42, static_cast<int>(kMenuBarH), juce::Justification::centredLeft);
     g.setColour(isClassic ? juce::Colour(0xff727885) : juce::Colour(0xff6b7280));
     g.setFont(juce::Font(9.5f, juce::Font::plain));
-    g.drawText("v1.1.2", getWidth() - 48, 0, 40, static_cast<int>(kMenuBarH), juce::Justification::centredRight);
+    g.drawText("v1.1.3", getWidth() - 48, 0, 40, static_cast<int>(kMenuBarH), juce::Justification::centredRight);
 
     // 2. Main Toolbar (42px)
     g.setColour(isClassic ? juce::Colour(0xffd0d2d7) : juce::Colour(0xff1a1c21));
@@ -1778,8 +1778,8 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
                 const auto* prev = i > 0 ? &notes[i - 1] : nullptr;
                 const auto* next = i + 1 < notes.size() ? &notes[i + 1] : nullptr;
                 const double prevGap = prev ? static_cast<double>(b.startSample - prev->endSample) / sr : 99.0;
-                const bool connected = prev != nullptr && prevGap >= -0.02 && prevGap <= 0.12
-                    && std::abs(b.targetMidi - prev->targetMidi) <= 8.0f;
+                const bool connected = prev != nullptr && prevGap >= -0.01 && prevGap <= 0.08
+                    && std::abs(b.targetMidi - prev->targetMidi) <= 6.0f;
                 const int steps = std::clamp(static_cast<int>(bw / 2.8f), 12, 52);
 
                 for (int s = 0; s <= steps; ++s) {

@@ -649,7 +649,9 @@ void OfflinePitchEngine::process(float* buffer, int numSamples, const PitchParam
         smoothedGainLin += (targetGainLin - smoothedGainLin) * 0.008f;
         smoothedWetMix += (desiredWet - smoothedWetMix) * 0.008f;
 
-        buffer[i] = (dry * (1.0f - smoothedWetMix) + wet * smoothedWetMix) * smoothedGainLin;
+        float out = (dry * (1.0f - smoothedWetMix) + wet * smoothedWetMix) * smoothedGainLin;
+        if (!std::isfinite(out)) out = 0.0f;
+        buffer[i] = std::clamp(out, -1.5f, 1.5f);
         writePos = (writePos + 1) % ringSize;
     }
 }

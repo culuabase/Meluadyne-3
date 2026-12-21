@@ -233,7 +233,29 @@ void OfflinePitchEngine::evaluateClipCorrectionAt(const std::vector<NoteBlob>& n
         const auto* next = idx + 1 < notes.size() ? &notes[idx + 1] : nullptr;
         s = evaluateNoteShiftSemitones(blob, tNorm, sr, prev, next);
         f = blob.formantShift;
-        g = blob.gainDb;
+        float gainDb = blob.gainDb;
+        const float durSec = static_cast<float>(std::max<int64_t>(1, blob.endSample - blob.startSample)) / static_cast<float>(sr);
+        const float tSec = tNorm * durSec;
+        // Apply Attack Speed shaping over first 45ms when user adjusts Attack tool
+        if (std::abs(blob.attackPct - 100.0f) >= 6.0f && tSec < 0.045f) {
+            const float u = std::clamp(tSec / 0.045f, 0.0f, 1.0f);
+            const float env = 1.0f - u;
+            gainDb += ((blob.attackPct - 100.0f) / 100.0f) * 6.0f * env * env;
+        }
+        // Apply Fade / Transition edge shaping when user extends Fade beyond default 20ms
+        if (blob.transitionMs > 30.0f) {
+            const float fadeSec = std::min(durSec * 0.35f, blob.transitionMs * 0.001f);
+            if (fadeSec > 0.004f) {
+                if (tSec < fadeSec) {
+                    const float u = std::clamp(tSec / fadeSec, 0.0f, 1.0f);
+                    gainDb -= (1.0f - u) * 7.5f;
+                } else if (durSec - tSec < fadeSec) {
+                    const float u = std::clamp((durSec - tSec) / fadeSec, 0.0f, 1.0f);
+                    gainDb -= (1.0f - u) * 7.5f;
+                }
+            }
+        }
+        g = std::clamp(gainDb, -18.0f, 12.0f);
     };
 
     // Before first note: gentle fade-in ramp from 0 into first note's onset
@@ -303,20 +325,21 @@ void OfflinePitchEngine::evaluateClipCorrectionAt(const std::vector<NoteBlob>& n
 }
 
 float OfflinePitchEngine::detectYinLinear(const float* data, int windowSize, double sampleRate, std::vector<float>& cmndf) {
-    const int minLag = std::max(2, static_cast<int>(sampleRate / 1000.0));
-    const int maxLag = std::min(windowSize / 2 - 1, static_cast<int>(sampleRate / 75.0));
+    const int minLag = std::max(2, static_cast<int>(sampleRate / 1050.0));
+    const int maxLag = std::min(windowSize / 2 - 1, static_cast<int>(sampleRate / 72.0));
     if (maxLag <= minLag) return 0.0f;
 
     float sumSq = 0.0f;
-    for (int i = 0; i < windowSize; i += 2) sumSq += data[i] * data[i];
-    if (std::sqrt(sumSq / (static_cast<float>(windowSize) * 0.5f)) < 0.012f) return 0.0f;
+    for (int i = 0; i < windowSize; ++i) sumSq += data[i] * data[i];
+    if (std::sqrt(sumSq / static_cast<float>(windowSize)) < 0.004f) return 0.0f;
 
     if (static_cast<int>(cmndf.size()) <= maxLag) cmndf.resize(static_cast<size_t>(maxLag + 1), 1.0f);
     cmndf[0] = 1.0f;
     float runningSum = 0.0f;
+    const int corrWin = windowSize / 2;
     for (int tau = 1; tau <= maxLag; ++tau) {
         float sum = 0.0f;
-        for (int i = 0; i < windowSize - tau; i += 2) {
+        for (int i = 0; i < corrWin; ++i) {
             const float d = data[i] - data[i + tau];
             sum += d * d;
         }
@@ -324,12 +347,23 @@ float OfflinePitchEngine::detectYinLinear(const float* data, int windowSize, dou
         cmndf[static_cast<size_t>(tau)] = runningSum > 1e-12f ? (sum * static_cast<float>(tau)) / runningSum : 1.0f;
     }
 
+    // Prefer first clear harmonic valley below 0.14; otherwise pick deepest valley below 0.24
     int tauEst = -1;
     for (int tau = minLag; tau <= maxLag; ++tau) {
-        if (cmndf[static_cast<size_t>(tau)] < 0.15f) {
+        if (cmndf[static_cast<size_t>(tau)] < 0.14f) {
             while (tau + 1 <= maxLag && cmndf[static_cast<size_t>(tau + 1)] < cmndf[static_cast<size_t>(tau)]) ++tau;
             tauEst = tau;
             break;
+        }
+    }
+    if (tauEst < 0) {
+        float bestVal = 0.24f;
+        for (int tau = minLag; tau < maxLag; ++tau) {
+            const float v = cmndf[static_cast<size_t>(tau)];
+            if (v < bestVal && v <= cmndf[static_cast<size_t>(tau - 1)] && v <= cmndf[static_cast<size_t>(tau + 1)]) {
+                bestVal = v;
+                tauEst = tau;
+            }
         }
     }
     if (tauEst < 0) return 0.0f;
@@ -340,7 +374,7 @@ float OfflinePitchEngine::detectYinLinear(const float* data, int windowSize, dou
         const float s1 = cmndf[static_cast<size_t>(tauEst)];
         const float s2 = cmndf[static_cast<size_t>(tauEst + 1)];
         const float denom = 2.0f * (2.0f * s1 - s2 - s0);
-        if (std::abs(denom) > 1e-6f) refined += (s2 - s0) / denom;
+        if (std::abs(denom) > 1e-6f) refined += std::clamp((s2 - s0) / denom, -0.5f, 0.5f);
     }
     return refined > 0.0f ? static_cast<float>(sampleRate) / refined : 0.0f;
 }
@@ -349,8 +383,21 @@ std::vector<NoteBlob> OfflinePitchEngine::analyzeOfflineClip(const float* sample
     std::vector<NoteBlob> blobs;
     if (samples == nullptr || numSamples < 2048 || sampleRate < 8000.0) return blobs;
 
+    // Remove DC offset and low mic rumble (< 65 Hz) for cleaner vocal pitch detection
+    const float hpR = std::exp(-2.0f * kPi * 65.0f / static_cast<float>(sampleRate));
+    std::vector<float> clean(static_cast<size_t>(numSamples));
+    float prevIn = samples[0];
+    float prevOut = 0.0f;
+    for (int64_t i = 0; i < numSamples; ++i) {
+        const float x = samples[i];
+        const float y = x - prevIn + hpR * prevOut;
+        prevIn = x;
+        prevOut = y;
+        clean[static_cast<size_t>(i)] = y;
+    }
+
     const int hop = std::max(128, static_cast<int>(sampleRate * 0.010));
-    const int win = std::min(2048, static_cast<int>(sampleRate * 0.032));
+    const int win = std::min(1536, std::max(1024, static_cast<int>(sampleRate * 0.032)));
 
     struct Frame {
         int64_t pos = 0;
@@ -361,49 +408,65 @@ std::vector<NoteBlob> OfflinePitchEngine::analyzeOfflineClip(const float* sample
 
     std::vector<Frame> frames;
     frames.reserve(static_cast<size_t>(numSamples / hop + 1));
+    std::vector<float> activeRms;
+    activeRms.reserve(static_cast<size_t>(numSamples / hop + 1));
     float maxRms = 0.0f;
 
     for (int64_t pos = 0; pos + win < numSamples; pos += hop) {
         float sumSq = 0.0f;
         int zc = 0;
-        float prev = samples[pos];
-        for (int i = 0; i < win; i += 2) {
-            const float s = samples[pos + i];
+        float prev = clean[static_cast<size_t>(pos)];
+        for (int i = 0; i < win; ++i) {
+            const float s = clean[static_cast<size_t>(pos + i)];
             sumSq += s * s;
             if ((s >= 0.0f && prev < 0.0f) || (s < 0.0f && prev >= 0.0f)) zc++;
             prev = s;
         }
-        const float rms = std::sqrt(sumSq / (static_cast<float>(win) * 0.5f));
+        const float rms = std::sqrt(sumSq / static_cast<float>(win));
         if (rms > maxRms) maxRms = rms;
-        frames.push_back({ pos, 0.0f, rms, static_cast<float>(zc) / (static_cast<float>(win) * 0.5f) });
+        if (rms > 0.004f) activeRms.push_back(rms);
+        frames.push_back({ pos, 0.0f, rms, static_cast<float>(zc) / static_cast<float>(win) });
     }
 
-    const float rmsThreshold = std::max(0.012f, maxRms * 0.11f);
+    // Adaptive vocal noise floor: catches soft verses & quiet endings without losing loud belts
+    float rmsThreshold = std::max(0.004f, maxRms * 0.065f);
+    if (activeRms.size() >= 10) {
+        const size_t pIdx = activeRms.size() * 35 / 100;
+        std::nth_element(activeRms.begin(), activeRms.begin() + static_cast<std::ptrdiff_t>(pIdx), activeRms.end());
+        const float floorEst = activeRms[pIdx];
+        rmsThreshold = std::clamp(floorEst * 0.28f, 0.004f, std::max(0.004f, maxRms * 0.075f));
+    }
+
     std::vector<float> cmndf(static_cast<size_t>(win / 2 + 2), 1.0f);
     for (auto& f : frames) {
         if (f.rms < rmsThreshold) continue;
-        const float hz = detectYinLinear(samples + f.pos, win, sampleRate, cmndf);
-        if (hz >= 75.0f && hz <= 1050.0f) {
+        const float hz = detectYinLinear(clean.data() + f.pos, win, sampleRate, cmndf);
+        if (hz >= 72.0f && hz <= 1050.0f) {
             const float m = freqToMidi(hz);
             if (m >= 36.0f && m <= 88.0f) f.midi = m;
         }
     }
 
-    // 5-frame median filter removes octave/glottal glitches
+    // Pass 1: Explicit octave-fold correction over 9-frame window (eliminates +-12st glitches)
     std::vector<float> smoothMidi(frames.size(), 0.0f);
     std::vector<float> nb;
-    nb.reserve(5);
+    nb.reserve(9);
     for (size_t i = 0; i < frames.size(); ++i) smoothMidi[i] = frames[i].midi;
-    for (size_t i = 2; i + 2 < frames.size(); ++i) {
+    for (size_t i = 0; i < frames.size(); ++i) {
         if (frames[i].midi <= 0.0f) continue;
         nb.clear();
-        for (int k = -2; k <= 2; ++k) {
-            const float vm = frames[static_cast<size_t>(static_cast<int>(i) + k)].midi;
+        const int lo = std::max(0, static_cast<int>(i) - 4);
+        const int hi = std::min(static_cast<int>(frames.size()) - 1, static_cast<int>(i) + 4);
+        for (int k = lo; k <= hi; ++k) {
+            const float vm = frames[static_cast<size_t>(k)].midi;
             if (vm > 0.0f) nb.push_back(vm);
         }
-        if (nb.size() >= 3) {
+        if (nb.size() >= 4) {
             const float med = calcMedianInPlace(nb);
-            if (std::abs(frames[i].midi - med) > 2.2f) smoothMidi[i] = med;
+            const float diff = frames[i].midi - med;
+            if (diff > 9.0f && std::abs(diff - 12.0f) < 2.2f) smoothMidi[i] = frames[i].midi - 12.0f;
+            else if (diff < -9.0f && std::abs(diff + 12.0f) < 2.2f) smoothMidi[i] = frames[i].midi + 12.0f;
+            else if (std::abs(diff) > 2.2f) smoothMidi[i] = med;
         }
     }
     for (size_t i = 0; i < frames.size(); ++i) frames[i].midi = smoothMidi[i];
@@ -480,26 +543,34 @@ std::vector<NoteBlob> OfflinePitchEngine::analyzeOfflineClip(const float* sample
 
     std::vector<float> tail;
     tail.reserve(9);
+    int jumpConfirm = 0;
     for (const auto& f : frames) {
         if (f.midi > 0.0f && f.rms >= rmsThreshold) {
             if (current.empty()) {
                 current.push_back(f);
                 gapCount = 0;
+                jumpConfirm = 0;
             } else {
                 tail.clear();
                 const size_t tailCount = std::min<size_t>(9, current.size());
                 for (size_t k = current.size() - tailCount; k < current.size(); ++k) tail.push_back(current[k].midi);
                 const float recentMed = calcMedianInPlace(tail);
-                if (std::abs(f.midi - recentMed) > 1.25f && current.size() >= 8) {
-                    commit();
-                    current.push_back(f);
+                if (std::abs(f.midi - recentMed) > 0.85f && current.size() >= 6) {
+                    if (++jumpConfirm >= 2) {
+                        commit();
+                        current.push_back(f);
+                        jumpConfirm = 0;
+                    } else {
+                        current.push_back(f);
+                    }
                 } else {
+                    jumpConfirm = 0;
                     current.push_back(f);
                     gapCount = 0;
                 }
             }
         } else if (!current.empty()) {
-            if (++gapCount > 8) commit();
+            if (++gapCount > 8) { jumpConfirm = 0; commit(); }
         }
     }
     commit();

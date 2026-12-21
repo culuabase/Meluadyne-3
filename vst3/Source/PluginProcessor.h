@@ -41,6 +41,7 @@ public:
     std::atomic<bool> editorBypassed { false };
     std::atomic<bool> editorSnapToScale { true };
     std::atomic<bool> editorDarkMode { false };
+    std::atomic<int> algorithmMode { 0 }; // 0=Melodic, 1=Universal, 2=Percussive
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();

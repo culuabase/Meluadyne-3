@@ -50,7 +50,7 @@ const ToneBlobAudioProcessorEditor::ToolMode kAllTools[kNumPaletteTools] = {
 const char* kToolLabels[kNumPaletteTools] = {
     "Main Tool (1)", "Pitch Tool (2)", "Formant Tool (3)", "Amplitude Tool (4)",
     "Time Tool (5)", "Note Separation (6)", "Scroll / Hand (H)", "Pitch Modulation (M)",
-    "Draw Line - Vovious (7)", "Fade Tool (F)", "Attack Speed (A)", "Zoom Tool (Z)",
+    "Brush Draw (7)", "Fade Tool (F)", "Attack Speed (A)", "Zoom Tool (Z)",
     "Pitch Drift (D)", "Sibilant Balance (S)"
 };
 
@@ -301,8 +301,8 @@ void ToneBlobAudioProcessorEditor::rebuildToolCursors() {
             }
             drawToolIcon(ig, tool, iconRect, juce::Colour(0xff14161b));
         }
-        const int hx = (tool == ToolMode::Zoom) ? 12 : 14;
-        const int hy = (tool == ToolMode::Zoom) ? 12 : 14;
+        const int hx = (tool == ToolMode::Draw) ? 6 : (tool == ToolMode::Zoom) ? 12 : 14;
+        const int hy = (tool == ToolMode::Draw) ? 22 : (tool == ToolMode::Zoom) ? 12 : 14;
         toolCursors[i] = juce::MouseCursor(img, hx, hy);
     }
     toolCursorsReady = true;
@@ -319,15 +319,36 @@ void ToneBlobAudioProcessorEditor::timerCallback() {
     bool needsRepaint = false;
     auto* src = getPrimaryARASource();
     if (src != nullptr) {
+        if (src != lastPrimarySource) {
+            lastPrimarySource = src;
+            autoFitted = false;
+            pendingAnalyze = !src->isAnalyzed;
+            analyzeRetryCountdown = 0;
+            selectedNoteIndices.clear();
+            primarySelectedIndex = -1;
+            hoveredNoteIndex = -1;
+            voviousNoteIndex = -1;
+            hoveredVoviousHandle = VoviousHandle::None;
+            needsRepaint = true;
+        }
         hostBpm = std::clamp(src->lastHostBpm.load(std::memory_order_relaxed), 40.0, 240.0);
         if (pendingAnalyze && !src->isAnalyzed && !src->isAnalyzing) {
-            pendingAnalyze = false;
-            src->analyzeFromHost();
-            if (!src->detectedNotes.empty()) {
-                fitViewToClip();
-                autoFitted = true;
+            if (analyzeRetryCountdown > 0) {
+                --analyzeRetryCountdown;
+            } else {
+                src->analyzeFromHost();
+                if (src->isAnalyzed) {
+                    pendingAnalyze = false;
+                    if (!src->detectedNotes.empty()) {
+                        fitViewToClip();
+                        autoFitted = true;
+                    }
+                    needsRepaint = true;
+                } else {
+                    // Host may not have granted sample access yet; retry cleanly in ~0.75s
+                    analyzeRetryCountdown = 18;
+                }
             }
-            needsRepaint = true;
         } else if (!autoFitted && src->isAnalyzed && !src->detectedNotes.empty()) {
             fitViewToClip();
             autoFitted = true;
@@ -354,6 +375,22 @@ void ToneBlobAudioProcessorEditor::timerCallback() {
 ToneBlobARAAudioSource* ToneBlobAudioProcessorEditor::getPrimaryARASource() const noexcept {
     if (!isARAEditorView()) return nullptr;
     if (auto* view = getARAEditorView()) {
+        // Prefer the active Cubase selection so switching vocal events works immediately
+        const auto& sel = view->getViewSelection();
+        for (auto* reg : sel.getPlaybackRegions()) {
+            if (reg != nullptr) {
+                if (auto* mod = reg->getAudioModification()) {
+                    if (auto* src = dynamic_cast<ToneBlobARAAudioSource*>(mod->getAudioSource())) return src;
+                }
+            }
+        }
+        for (auto* reg : sel.getEffectivePlaybackRegions()) {
+            if (reg != nullptr) {
+                if (auto* mod = reg->getAudioModification()) {
+                    if (auto* src = dynamic_cast<ToneBlobARAAudioSource*>(mod->getAudioSource())) return src;
+                }
+            }
+        }
         if (auto* dc = view->getDocumentController()) {
             if (auto* doc = dc->getDocument()) {
                 const auto& sources = doc->getAudioSources();
@@ -581,9 +618,10 @@ void ToneBlobAudioProcessorEditor::openMenuPopup(int menuIndex) {
         m.addItem(16, "Clear Custom Curve (Del)");
         m.addItem(15, "Reset All Notes to Original");
     } else if (menuIndex == 2) {
-        m.addItem(20, "Melodic (Vocal)", true, true);
-        m.addItem(21, "Universal", true, false);
-        m.addItem(22, "Percussive", true, false);
+        const int alg = audioProcessor.algorithmMode.load(std::memory_order_relaxed);
+        m.addItem(20, "Melodic (Vocal)", true, alg == 0);
+        m.addItem(21, "Universal", true, alg == 1);
+        m.addItem(22, "Percussive", true, alg == 2);
     } else if (menuIndex == 3) {
         m.addItem(33, darkMode ? "Switch to Classic Light Theme" : "Switch to Dark Studio Theme");
         m.addSeparator();
@@ -592,7 +630,7 @@ void ToneBlobAudioProcessorEditor::openMenuPopup(int menuIndex) {
         m.addItem(31, "Note Leveling Macro...");
         m.addItem(32, "Tail Vibrato Generator...");
     } else {
-        m.addItem(40, "MeLuadyne v1.1.6 (ARA2 VST3)", false);
+        m.addItem(40, "MeLuadyne v1.1.7 (ARA2 VST3)", false);
         m.addSeparator();
         m.addItem(41, "Right-click hold + drag: Tool Palette", false);
         m.addItem(42, "Double-click note: Snap to Scale", false);
@@ -607,7 +645,19 @@ void ToneBlobAudioProcessorEditor::openMenuPopup(int menuIndex) {
         else if (res == 2) { fitViewToClip(); repaint(); }
         else if (res == 3 && src) {
             src->isAnalyzed = false;
+            autoFitted = false;
             pendingAnalyze = true;
+            analyzeRetryCountdown = 0;
+            voviousNoteIndex = -1;
+            hoveredVoviousHandle = VoviousHandle::None;
+            repaint();
+        }
+        else if ((res == 20 || res == 21 || res == 22) && src) {
+            audioProcessor.algorithmMode.store(res - 20, std::memory_order_relaxed);
+            src->isAnalyzed = false;
+            autoFitted = false;
+            pendingAnalyze = true;
+            analyzeRetryCountdown = 0;
             repaint();
         }
         else if (res == 10) undo();
@@ -923,11 +973,31 @@ void ToneBlobAudioProcessorEditor::drawToolIcon(juce::Graphics& g, ToolMode t,
             p.lineTo(px(14.5f), py(7.0f)); p.lineTo(px(18.5f), py(18.5f));
             p.startNewSubPath(px(12.0f), py(7.0f)); p.lineTo(px(12.0f), py(18.5f));
             g.strokePath(p, st); return;
-        case ToolMode::Draw:
-            g.drawEllipse(px(3.6f), py(14.5f), 5.2f * s, 5.2f * s, std::max(1.25f, 1.85f * s));
-            g.drawEllipse(px(15.2f), py(4.3f), 5.2f * s, 5.2f * s, std::max(1.25f, 1.85f * s));
-            p.startNewSubPath(px(8.2f), py(15.2f)); p.lineTo(px(15.8f), py(8.8f));
-            g.strokePath(p, st); return;
+        case ToolMode::Draw: {
+            // Pointed artist brush pointing diagonally to bottom-left tip (3.2, 20.8)
+            juce::Path handle;
+            handle.startNewSubPath(px(18.6f), py(3.4f));
+            handle.cubicTo(px(19.8f), py(2.2f), px(21.8f), py(4.2f), px(20.6f), py(5.4f));
+            handle.lineTo(px(12.6f), py(13.4f));
+            handle.lineTo(px(10.6f), py(11.4f));
+            handle.closeSubPath();
+            g.strokePath(handle, st);
+
+            juce::Path ferrule;
+            ferrule.startNewSubPath(px(11.6f), py(12.4f));
+            ferrule.lineTo(px(9.2f), py(14.8f));
+            g.strokePath(ferrule, juce::PathStrokeType(std::max(1.6f, 2.3f * s), juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+            juce::Path tip;
+            tip.startNewSubPath(px(9.6f), py(14.4f));
+            tip.cubicTo(px(7.2f), py(14.2f), px(5.4f), py(15.6f), px(4.8f), py(18.0f));
+            tip.cubicTo(px(4.4f), py(19.3f), px(3.9f), py(20.1f), px(3.2f), py(20.8f));
+            tip.cubicTo(px(5.2f), py(20.6f), px(7.4f), py(20.2f), px(8.7f), py(18.8f));
+            tip.cubicTo(px(10.0f), py(17.5f), px(10.2f), py(15.8f), px(9.6f), py(14.4f));
+            tip.closeSubPath();
+            g.fillPath(tip);
+            return;
+        }
         case ToolMode::Pan:
             p.addRoundedRectangle(px(6.5f), py(9.5f), 11.0f * s, 9.5f * s, 3.0f * s);
             p.startNewSubPath(px(9.2f), py(9.5f)); p.lineTo(px(9.2f), py(5.5f));
@@ -1384,7 +1454,7 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
     g.drawText("studio", getWidth() - 90, 0, 42, static_cast<int>(kMenuBarH), juce::Justification::centredLeft);
     g.setColour(isClassic ? juce::Colour(0xff727885) : juce::Colour(0xff6b7280));
     g.setFont(juce::Font(9.5f, juce::Font::plain));
-    g.drawText("v1.1.6", getWidth() - 48, 0, 40, static_cast<int>(kMenuBarH), juce::Justification::centredRight);
+    g.drawText("v1.1.7", getWidth() - 48, 0, 40, static_cast<int>(kMenuBarH), juce::Justification::centredRight);
 
     // 2. Main Toolbar (42px)
     g.setColour(isClassic ? juce::Colour(0xffd0d2d7) : juce::Colour(0xff1a1c21));

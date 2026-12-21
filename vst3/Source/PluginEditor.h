@@ -231,6 +231,8 @@ private:
     float viewMaxMidi = 72.0f;
     bool autoFitted = false;
     bool pendingAnalyze = true;
+    int analyzeRetryCountdown = 0;
+    ToneBlobARAAudioSource* lastPrimarySource = nullptr;
 
     // Undo / Redo snapshots
     std::vector<std::vector<toneblob::NoteBlob>> undoStack;

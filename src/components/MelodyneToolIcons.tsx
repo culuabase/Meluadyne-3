@@ -20,7 +20,7 @@ export const MELODYNE_TOOLS: Array<{
   { id: 'zoom', label: 'Zoom Tool (Phóng to / thu nhỏ)', shortcut: 'Z', group: 'nav' },
   { id: 'drift', label: 'Pitch Drift (Độ trôi cao độ)', shortcut: 'D', group: 'pitch' },
   { id: 'sibilant', label: 'Sibilant Balance (Cân âm gió)', shortcut: 'S', group: 'amp' },
-  { id: 'draw', label: 'Draw Line (Vẽ line giống Vovious)', shortcut: '7', group: 'pitch' },
+  { id: 'draw', label: 'Brush Draw (Cọ vẽ cao độ)', shortcut: '7', group: 'pitch' },
 ];
 
 export function MelodyneToolIcon({ id, className }: { id: ToolMode; className?: string }) {
@@ -67,9 +67,9 @@ export function MelodyneToolIcon({ id, className }: { id: ToolMode; className?: 
     case 'draw':
       return (
         <svg {...props}>
-          <circle cx="6.2" cy="17.2" r="2.7" strokeWidth={1.85} />
-          <circle cx="17.8" cy="6.8" r="2.7" strokeWidth={1.85} />
-          <line x1="8.3" y1="15.2" x2="15.7" y2="8.8" strokeWidth={1.9} />
+          <path d="M18.6 3.4C19.8 2.2 21.8 4.2 20.6 5.4L12.6 13.4L10.6 11.4L18.6 3.4Z" fill="currentColor" fillOpacity={0.18} />
+          <path d="M11.6 12.4L9.2 14.8" strokeWidth={2.3} />
+          <path d="M9.6 14.4C7.2 14.2 5.4 15.6 4.8 18C4.4 19.3 3.9 20.1 3.2 20.8C5.2 20.6 7.4 20.2 8.7 18.8C10 17.5 10.2 15.8 9.6 14.4Z" fill="currentColor" stroke="none" />
         </svg>
       );
     case 'formant':

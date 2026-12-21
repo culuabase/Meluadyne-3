@@ -71,14 +71,31 @@ public:
     void mouseDrag(const juce::MouseEvent&) override;
     void mouseUp(const juce::MouseEvent&) override;
     void mouseMove(const juce::MouseEvent&) override;
+    void mouseExit(const juce::MouseEvent&) override;
     void mouseDoubleClick(const juce::MouseEvent&) override;
     void mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     bool keyPressed(const juce::KeyPress&) override;
 
 private:
+    enum class VoviousHandle : int {
+        None = 0,
+        DriftTopL,
+        GainTopC,
+        FormantTopR,
+        TrimL,
+        TrimR,
+        SmoothBotL,
+        ModBotC,
+        FadeBotR,
+        BtnAudition,
+        BtnReset
+    };
+
     void timerCallback() override;
     void scrollBarMoved(juce::ScrollBar*, double newRangeStart) override;
     void applyTheme();
+    void rebuildToolCursors();
+    juce::MouseCursor getActiveToolCursor() const;
     void updateScrollBars() noexcept;
     void fitViewToClip() noexcept;
     void pushUndo();
@@ -98,6 +115,12 @@ private:
                                   double sr, const juce::Rectangle<float>& plot,
                                   float& ax, float& ay, float& bx, float& by,
                                   float& c1x, float& c2x) const noexcept;
+    juce::Rectangle<float> getVoviousOverlayRect(const toneblob::NoteBlob& b, double sr,
+                                                 const juce::Rectangle<float>& plot) const noexcept;
+    VoviousHandle hitTestVoviousHandle(juce::Point<float> pt, const toneblob::NoteBlob& b, double sr,
+                                       const juce::Rectangle<float>& plot, bool& outInsideZone) const noexcept;
+    void paintVoviousOverlay(juce::Graphics& g, const toneblob::NoteBlob& b, double sr,
+                             const juce::Rectangle<float>& plot) const;
     void paintFloatingPalette(juce::Graphics& g) const;
     ToolMode hitTestPalette(juce::Point<float> pt) const noexcept;
     int hitTestPaletteIndex(juce::Point<float> pt) const noexcept;
@@ -134,6 +157,8 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> keyAtt, scaleAtt;
 
     ToolMode activeTool = ToolMode::Pitch;
+    juce::MouseCursor toolCursors[14];
+    bool toolCursorsReady = false;
     bool showTrackRail = true;
     bool darkMode = false;
     bool isBypassed = false;
@@ -143,6 +168,9 @@ private:
     std::set<int> selectedNoteIndices;
     int primarySelectedIndex = -1;
     int hoveredNoteIndex = -1;
+    int voviousNoteIndex = -1;
+    VoviousHandle hoveredVoviousHandle = VoviousHandle::None;
+    VoviousHandle activeVoviousHandle = VoviousHandle::None;
     int hoveredTransitionIndex = -1;
     int hoveredPaletteIndex = -1;
     float hoverSplitX = -1.0f;

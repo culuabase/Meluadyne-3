@@ -258,6 +258,8 @@ ToneBlobAudioProcessorEditor::ToneBlobAudioProcessorEditor(ToneBlobAudioProcesso
     addAndMakeVisible(vScrollBar);
 
     applyTheme();
+    rebuildToolCursors();
+    setMouseCursor(getActiveToolCursor());
     setSize(1120, 480);
     startTimerHz(24);
 }
@@ -273,7 +275,44 @@ void ToneBlobAudioProcessorEditor::applyTheme() {
     lnf.darkMode = darkMode;
     keyBox.setColour(juce::ComboBox::textColourId, darkMode ? juce::Colour(0xffe6e8ec) : juce::Colour(0xff1c1f24));
     scaleBox.setColour(juce::ComboBox::textColourId, darkMode ? juce::Colour(0xffe6e8ec) : juce::Colour(0xff1c1f24));
+    rebuildToolCursors();
     repaint();
+}
+
+void ToneBlobAudioProcessorEditor::rebuildToolCursors() {
+    const int size = 28;
+    const juce::Rectangle<float> iconRect(3.0f, 3.0f, 22.0f, 22.0f);
+    for (int i = 0; i < 14; ++i) {
+        const auto tool = static_cast<ToolMode>(i);
+        if (tool == ToolMode::Main) {
+            toolCursors[i] = juce::MouseCursor::NormalCursor;
+            continue;
+        }
+        juce::Image img(juce::Image::ARGB, size, size, true);
+        {
+            juce::Graphics ig(img);
+            // Crisp 8-direction white outline halo so cursor reads cleanly on both light & dark themes
+            const float offs[8][2] = {
+                { -1.2f, 0.0f }, { 1.2f, 0.0f }, { 0.0f, -1.2f }, { 0.0f, 1.2f },
+                { -0.9f, -0.9f }, { 0.9f, -0.9f }, { -0.9f, 0.9f }, { 0.9f, 0.9f }
+            };
+            for (const auto& o : offs) {
+                drawToolIcon(ig, tool, iconRect.translated(o[0], o[1]), juce::Colours::white.withAlpha(0.95f));
+            }
+            drawToolIcon(ig, tool, iconRect, juce::Colour(0xff14161b));
+        }
+        const int hx = (tool == ToolMode::Zoom) ? 12 : 14;
+        const int hy = (tool == ToolMode::Zoom) ? 12 : 14;
+        toolCursors[i] = juce::MouseCursor(img, hx, hy);
+    }
+    toolCursorsReady = true;
+}
+
+juce::MouseCursor ToneBlobAudioProcessorEditor::getActiveToolCursor() const {
+    if (!toolCursorsReady) return juce::MouseCursor::NormalCursor;
+    const int idx = std::clamp(static_cast<int>(activeTool), 0, 13);
+    if (static_cast<ToolMode>(idx) == ToolMode::Main) return juce::MouseCursor::NormalCursor;
+    return toolCursors[idx];
 }
 
 void ToneBlobAudioProcessorEditor::timerCallback() {
@@ -502,6 +541,9 @@ void ToneBlobAudioProcessorEditor::undo() {
     undoStack.pop_back();
     selectedNoteIndices.clear();
     primarySelectedIndex = -1;
+    hoveredNoteIndex = -1;
+    voviousNoteIndex = -1;
+    hoveredVoviousHandle = VoviousHandle::None;
     syncNotesToAudio();
     repaint();
 }
@@ -514,6 +556,9 @@ void ToneBlobAudioProcessorEditor::redo() {
     redoStack.pop_back();
     selectedNoteIndices.clear();
     primarySelectedIndex = -1;
+    hoveredNoteIndex = -1;
+    voviousNoteIndex = -1;
+    hoveredVoviousHandle = VoviousHandle::None;
     syncNotesToAudio();
     repaint();
 }
@@ -547,7 +592,7 @@ void ToneBlobAudioProcessorEditor::openMenuPopup(int menuIndex) {
         m.addItem(31, "Note Leveling Macro...");
         m.addItem(32, "Tail Vibrato Generator...");
     } else {
-        m.addItem(40, "MeLuadyne v1.1.4 (ARA2 VST3)", false);
+        m.addItem(40, "MeLuadyne v1.1.5 (ARA2 VST3)", false);
         m.addSeparator();
         m.addItem(41, "Right-click hold + drag: Tool Palette", false);
         m.addItem(42, "Double-click note: Snap to Scale", false);
@@ -1043,6 +1088,201 @@ int ToneBlobAudioProcessorEditor::hitTestNoteAt(juce::Point<float> pt,
     return -1;
 }
 
+// ============================================================================
+// Vovious-style On-Note Hover Tool Overlay
+// ============================================================================
+juce::Rectangle<float> ToneBlobAudioProcessorEditor::getVoviousOverlayRect(const toneblob::NoteBlob& b,
+                                                                           double sr,
+                                                                           const juce::Rectangle<float>& plot) const noexcept {
+    const float laneH = plot.getHeight() / std::max(1.0f, viewMaxMidi - viewMinMidi);
+    const float x1 = timeToScreenX(static_cast<double>(b.startSample) / sr, plot);
+    const float x2 = timeToScreenX(static_cast<double>(b.endSample) / sr, plot);
+    const float bw = std::max(44.0f, x2 - x1 + 6.0f);
+    const float cx = 0.5f * (x1 + x2);
+    const float cy = midiToScreenY(b.targetMidi, plot);
+    const float bh = std::clamp(laneH * 1.48f, 26.0f, 44.0f);
+    return { cx - bw * 0.5f, cy - bh * 0.5f, bw, bh };
+}
+
+ToneBlobAudioProcessorEditor::VoviousHandle ToneBlobAudioProcessorEditor::hitTestVoviousHandle(
+    juce::Point<float> pt, const toneblob::NoteBlob& b, double sr,
+    const juce::Rectangle<float>& plot, bool& outInsideZone) const noexcept {
+    const auto r = getVoviousOverlayRect(b, sr, plot);
+    const juce::Rectangle<float> stickyZone(r.getX() - 10.0f, r.getY() - 10.0f, r.getWidth() + 20.0f, r.getHeight() + 38.0f);
+    outInsideZone = stickyZone.contains(pt);
+    if (!outInsideZone) return VoviousHandle::None;
+
+    const float cx = r.getCentreX();
+    const float cy = r.getCentreY();
+    const float sideInset = std::min(16.0f, r.getWidth() * 0.24f);
+    const float barX[3] = { r.getX() + sideInset, cx, r.getRight() - sideInset };
+
+    // Two circular buttons directly beneath the bottom frame edge (exact Vovious layout)
+    const float btnY = r.getBottom() + 13.0f;
+    const float btnR = 10.5f;
+    if (pt.getDistanceFrom({ cx - 12.0f, btnY }) <= btnR) return VoviousHandle::BtnAudition;
+    if (pt.getDistanceFrom({ cx + 12.0f, btnY }) <= btnR) return VoviousHandle::BtnReset;
+
+    // Top 3 horizontal handle bars
+    if (std::abs(pt.y - r.getY()) <= 7.0f) {
+        if (std::abs(pt.x - barX[0]) <= 9.0f) return VoviousHandle::DriftTopL;
+        if (std::abs(pt.x - barX[1]) <= 9.0f) return VoviousHandle::GainTopC;
+        if (std::abs(pt.x - barX[2]) <= 9.0f) return VoviousHandle::FormantTopR;
+    }
+
+    // Bottom 3 handles (left bar, center dot, right bar)
+    if (std::abs(pt.y - r.getBottom()) <= 7.0f) {
+        if (std::abs(pt.x - barX[0]) <= 9.0f) return VoviousHandle::SmoothBotL;
+        if (std::abs(pt.x - barX[1]) <= 8.0f) return VoviousHandle::ModBotC;
+        if (std::abs(pt.x - barX[2]) <= 9.0f) return VoviousHandle::FadeBotR;
+    }
+
+    // Side vertical trim bars
+    if (std::abs(pt.y - cy) <= r.getHeight() * 0.42f) {
+        if (std::abs(pt.x - r.getX()) <= 7.5f) return VoviousHandle::TrimL;
+        if (std::abs(pt.x - r.getRight()) <= 7.5f) return VoviousHandle::TrimR;
+    }
+
+    return VoviousHandle::None;
+}
+
+void ToneBlobAudioProcessorEditor::paintVoviousOverlay(juce::Graphics& g, const toneblob::NoteBlob& b,
+                                                       double sr, const juce::Rectangle<float>& plot) const {
+    const auto r = getVoviousOverlayRect(b, sr, plot);
+    const float cx = r.getCentreX();
+    const float cy = r.getCentreY();
+    const float sideInset = std::min(16.0f, r.getWidth() * 0.24f);
+    const float corner = 5.0f;
+    const bool isClassic = !darkMode;
+
+    const juce::Colour frameBg = isClassic ? juce::Colour(0x99262930) : juce::Colour(0xbb14161b);
+    const juce::Colour frameOuter = isClassic ? juce::Colour(0xe61c1f26) : juce::Colour(0xd9000000);
+    const juce::Colour frameInner = juce::Colour(0xf2ffffff);
+    const juce::Colour activeCol(0xffe67e32);
+
+    auto handleCol = [&](VoviousHandle h) -> juce::Colour {
+        if (activeVoviousHandle == h) return activeCol;
+        if (hoveredVoviousHandle == h) return juce::Colour(0xffffb36b);
+        return frameInner;
+    };
+
+    // Subtle dark backing border behind brackets so white handles read crisply on light AND dark canvases
+    const float bracketL = std::min(11.0f, r.getWidth() * 0.16f);
+    juce::Path corners;
+    // Top-left L bracket
+    corners.startNewSubPath(r.getX(), r.getY() + corner + 4.0f);
+    corners.lineTo(r.getX(), r.getY() + corner);
+    corners.quadraticTo(r.getX(), r.getY(), r.getX() + corner, r.getY());
+    corners.lineTo(r.getX() + bracketL, r.getY());
+    // Top-right L bracket
+    corners.startNewSubPath(r.getRight() - bracketL, r.getY());
+    corners.lineTo(r.getRight() - corner, r.getY());
+    corners.quadraticTo(r.getRight(), r.getY(), r.getRight(), r.getY() + corner);
+    corners.lineTo(r.getRight(), r.getY() + corner + 4.0f);
+    // Bottom-right L bracket
+    corners.startNewSubPath(r.getRight(), r.getBottom() - corner - 4.0f);
+    corners.lineTo(r.getRight(), r.getBottom() - corner);
+    corners.quadraticTo(r.getRight(), r.getBottom(), r.getRight() - corner, r.getBottom());
+    corners.lineTo(r.getRight() - bracketL, r.getBottom());
+    // Bottom-left L bracket
+    corners.startNewSubPath(r.getX() + bracketL, r.getBottom());
+    corners.lineTo(r.getX() + corner, r.getBottom());
+    corners.quadraticTo(r.getX(), r.getBottom(), r.getX(), r.getBottom() - corner);
+    corners.lineTo(r.getX(), r.getBottom() - corner - 4.0f);
+
+    g.setColour(frameOuter);
+    g.strokePath(corners, juce::PathStrokeType(3.1f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    g.setColour(frameInner);
+    g.strokePath(corners, juce::PathStrokeType(1.35f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+
+    // Top 3 horizontal pill bar handles: Drift | Gain | Formant
+    const float barW = std::min(12.0f, std::max(7.0f, r.getWidth() * 0.14f));
+    const float barH = 3.2f;
+    const float barX[3] = { r.getX() + sideInset, cx, r.getRight() - sideInset };
+    const VoviousHandle topHandles[3] = { VoviousHandle::DriftTopL, VoviousHandle::GainTopC, VoviousHandle::FormantTopR };
+    for (int i = 0; i < 3; ++i) {
+        const juce::Rectangle<float> hr(barX[i] - barW * 0.5f, r.getY() - barH * 0.5f, barW, barH);
+        g.setColour(frameOuter);
+        g.fillRoundedRectangle(hr.expanded(1.1f), 2.2f);
+        g.setColour(handleCol(topHandles[i]));
+        g.fillRoundedRectangle(hr, 1.6f);
+    }
+
+    // Bottom handles: Smooth (left bar) | Mod/Vibrato (center dot) | Fade (right bar)
+    {
+        const juce::Rectangle<float> hl(barX[0] - barW * 0.5f, r.getBottom() - barH * 0.5f, barW, barH);
+        g.setColour(frameOuter);
+        g.fillRoundedRectangle(hl.expanded(1.1f), 2.2f);
+        g.setColour(handleCol(VoviousHandle::SmoothBotL));
+        g.fillRoundedRectangle(hl, 1.6f);
+
+        const float dotR = (activeVoviousHandle == VoviousHandle::ModBotC || hoveredVoviousHandle == VoviousHandle::ModBotC) ? 4.2f : 3.2f;
+        g.setColour(frameOuter);
+        g.fillEllipse(cx - dotR - 1.2f, r.getBottom() - dotR - 1.2f, (dotR + 1.2f) * 2.0f, (dotR + 1.2f) * 2.0f);
+        g.setColour(handleCol(VoviousHandle::ModBotC));
+        g.fillEllipse(cx - dotR, r.getBottom() - dotR, dotR * 2.0f, dotR * 2.0f);
+
+        const juce::Rectangle<float> hrt(barX[2] - barW * 0.5f, r.getBottom() - barH * 0.5f, barW, barH);
+        g.setColour(frameOuter);
+        g.fillRoundedRectangle(hrt.expanded(1.1f), 2.2f);
+        g.setColour(handleCol(VoviousHandle::FadeBotR));
+        g.fillRoundedRectangle(hrt, 1.6f);
+    }
+
+    // Side vertical trim bars
+    const float vBarH = std::min(14.0f, r.getHeight() * 0.42f);
+    const juce::Rectangle<float> trimLRect(r.getX() - 1.6f, cy - vBarH * 0.5f, 3.2f, vBarH);
+    const juce::Rectangle<float> trimRRect(r.getRight() - 1.6f, cy - vBarH * 0.5f, 3.2f, vBarH);
+    g.setColour(frameOuter);
+    g.fillRoundedRectangle(trimLRect.expanded(1.0f), 2.0f);
+    g.fillRoundedRectangle(trimRRect.expanded(1.0f), 2.0f);
+    g.setColour(handleCol(VoviousHandle::TrimL));
+    g.fillRoundedRectangle(trimLRect, 1.5f);
+    g.setColour(handleCol(VoviousHandle::TrimR));
+    g.fillRoundedRectangle(trimRRect, 1.5f);
+
+    // Two tiny circular action buttons right below the note box (Audition headphones + Reset arrow)
+    const float btnY = r.getBottom() + 13.0f;
+    const float btnD = 18.0f;
+    const juce::Rectangle<float> btnAudRect(cx - 12.0f - btnD * 0.5f, btnY - btnD * 0.5f, btnD, btnD);
+    const juce::Rectangle<float> btnRstRect(cx + 12.0f - btnD * 0.5f, btnY - btnD * 0.5f, btnD, btnD);
+
+    auto drawMiniBtn = [&](const juce::Rectangle<float>& br, VoviousHandle h) {
+        const bool isHov = (hoveredVoviousHandle == h);
+        g.setColour(isHov ? activeCol : frameBg);
+        g.fillEllipse(br);
+        g.setColour(isHov ? juce::Colours::white : juce::Colour(0xd0ffffff));
+        g.drawEllipse(br, isHov ? 1.35f : 1.0f);
+    };
+    drawMiniBtn(btnAudRect, VoviousHandle::BtnAudition);
+    drawMiniBtn(btnRstRect, VoviousHandle::BtnReset);
+
+    // Headphones icon inside left button
+    {
+        const float hx = btnAudRect.getCentreX();
+        const float hy = btnAudRect.getCentreY();
+        juce::Path hp;
+        hp.addCentredArc(hx, hy + 0.5f, 4.3f, 4.3f, 0.0f, -kPi * 0.92f, kPi * 0.92f, true);
+        g.setColour(juce::Colours::white);
+        g.strokePath(hp, juce::PathStrokeType(1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        g.fillRoundedRectangle(hx - 5.1f, hy + 0.2f, 2.4f, 4.1f, 0.9f);
+        g.fillRoundedRectangle(hx + 2.7f, hy + 0.2f, 2.4f, 4.1f, 0.9f);
+    }
+
+    // Circular reset arrow icon inside right button
+    {
+        const float rx = btnRstRect.getCentreX();
+        const float ry = btnRstRect.getCentreY();
+        juce::Path rp;
+        rp.addCentredArc(rx, ry, 4.0f, 4.0f, 0.0f, 0.3f, kPi * 1.85f, true);
+        g.setColour(juce::Colours::white);
+        g.strokePath(rp, juce::PathStrokeType(1.3f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+        juce::Path arrow;
+        arrow.addTriangle(rx + 2.2f, ry - 4.8f, rx + 5.1f, ry - 1.5f, rx + 1.0f, ry - 1.3f);
+        g.fillPath(arrow);
+    }
+}
+
 void ToneBlobAudioProcessorEditor::paintFloatingPalette(juce::Graphics& g) const {
     const auto pb = getPaletteBounds();
     const juce::String tip = (hoveredPaletteIndex >= 0 && hoveredPaletteIndex < kNumPaletteTools)
@@ -1144,7 +1384,7 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
     g.drawText("studio", getWidth() - 90, 0, 42, static_cast<int>(kMenuBarH), juce::Justification::centredLeft);
     g.setColour(isClassic ? juce::Colour(0xff727885) : juce::Colour(0xff6b7280));
     g.setFont(juce::Font(9.5f, juce::Font::plain));
-    g.drawText("v1.1.4", getWidth() - 48, 0, 40, static_cast<int>(kMenuBarH), juce::Justification::centredRight);
+    g.drawText("v1.1.5", getWidth() - 48, 0, 40, static_cast<int>(kMenuBarH), juce::Justification::centredRight);
 
     // 2. Main Toolbar (42px)
     g.setColour(isClassic ? juce::Colour(0xffd0d2d7) : juce::Colour(0xff1a1c21));
@@ -1945,6 +2185,15 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
             g.fillPath(marker);
         }
 
+        // Vovious-style On-Note Hover Tool Overlay (handles + Audition/Reset buttons)
+        const int vovIdx = (activeVoviousHandle != VoviousHandle::None && dragNoteIndex >= 0)
+            ? dragNoteIndex : voviousNoteIndex;
+        if (!paletteOpen && activeTool != ToolMode::Split
+            && dragKind != DragKind::Marquee && dragKind != DragKind::DrawCurve && dragKind != DragKind::Pan
+            && vovIdx >= 0 && static_cast<size_t>(vovIdx) < notes.size()) {
+            paintVoviousOverlay(g, notes[static_cast<size_t>(vovIdx)], sr, plot);
+        }
+
         // Marquee selection box
         if (dragKind == DragKind::Marquee) {
             const auto mq = juce::Rectangle<float>::leftTopRightBottom(
@@ -2091,16 +2340,46 @@ void ToneBlobAudioProcessorEditor::resized() {
 void ToneBlobAudioProcessorEditor::mouseMove(const juce::MouseEvent& e) {
     if (paletteOpen) return;
     auto* src = getPrimaryARASource();
-    if (!src) return;
     const auto plot = getEditorPlotBounds();
+    if (!src || !plot.contains(e.position)) {
+        const bool hadHover = (hoveredNoteIndex != -1 || voviousNoteIndex != -1
+            || hoveredVoviousHandle != VoviousHandle::None || hoveredTransitionIndex != -1 || hoverSplitNote != -1);
+        hoveredNoteIndex = -1;
+        voviousNoteIndex = -1;
+        hoveredVoviousHandle = VoviousHandle::None;
+        hoveredTransitionIndex = -1;
+        hoverSplitNote = -1;
+        hoverSplitX = -1.0f;
+        setMouseCursor(juce::MouseCursor::NormalCursor);
+        if (hadHover) repaint();
+        return;
+    }
+
     const double sr = std::max(8000.0, src->getSampleRate());
+    const int prevHovNote = hoveredNoteIndex;
+    const int prevVovNote = voviousNoteIndex;
+    const VoviousHandle prevVovHandle = hoveredVoviousHandle;
+    const int prevTrans = hoveredTransitionIndex;
+    const int prevSplitNote = hoverSplitNote;
+    const float prevSplitX = hoverSplitX;
 
     hoverSplitNote = -1;
     hoverSplitX = -1.0f;
-    if (activeTool == ToolMode::Pitch && plot.contains(e.position)) {
+    if (activeTool == ToolMode::Pitch) {
         hoveredTransitionIndex = hitTestTransitionArc(e.position, src->detectedNotes, plot, sr);
     } else {
         hoveredTransitionIndex = -1;
+    }
+
+    // Sticky Vovious overlay check so user can move onto top/bottom handles & circular buttons without flicker
+    VoviousHandle nextVovHandle = VoviousHandle::None;
+    int nextVovNote = -1;
+    if (activeTool != ToolMode::Split && activeTool != ToolMode::Pan && activeTool != ToolMode::Zoom
+        && voviousNoteIndex >= 0 && static_cast<size_t>(voviousNoteIndex) < src->detectedNotes.size()) {
+        bool insideZone = false;
+        nextVovHandle = hitTestVoviousHandle(e.position, src->detectedNotes[static_cast<size_t>(voviousNoteIndex)],
+                                             sr, plot, insideZone);
+        if (insideZone) nextVovNote = voviousNoteIndex;
     }
 
     int edge = 0;
@@ -2110,12 +2389,52 @@ void ToneBlobAudioProcessorEditor::mouseMove(const juce::MouseEvent& e) {
         hoverSplitX = e.position.x;
     }
 
-    if (hoveredTransitionIndex >= 0) setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
-    else if (hoveredNoteIndex >= 0 && edge != 0 && (activeTool == ToolMode::Main || activeTool == ToolMode::Timing))
+    if (activeTool != ToolMode::Split && activeTool != ToolMode::Pan && activeTool != ToolMode::Zoom) {
+        if (nextVovHandle == VoviousHandle::None && hoveredNoteIndex >= 0) {
+            nextVovNote = hoveredNoteIndex;
+            bool insideZone = false;
+            nextVovHandle = hitTestVoviousHandle(e.position, src->detectedNotes[static_cast<size_t>(hoveredNoteIndex)],
+                                                 sr, plot, insideZone);
+        }
+    } else {
+        nextVovNote = -1;
+        nextVovHandle = VoviousHandle::None;
+    }
+
+    voviousNoteIndex = nextVovNote;
+    hoveredVoviousHandle = nextVovHandle;
+
+    // Cursor priority: Vovious handle > Golden Transition arc > Edge trim > Active tool icon!
+    if (hoveredVoviousHandle == VoviousHandle::BtnAudition || hoveredVoviousHandle == VoviousHandle::BtnReset) {
+        setMouseCursor(juce::MouseCursor::PointingHandCursor);
+    } else if (hoveredVoviousHandle == VoviousHandle::TrimL || hoveredVoviousHandle == VoviousHandle::TrimR) {
         setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
-    else if (activeTool == ToolMode::Pan) setMouseCursor(juce::MouseCursor::DraggingHandCursor);
-    else if (activeTool == ToolMode::Draw) setMouseCursor(juce::MouseCursor::CrosshairCursor);
-    else setMouseCursor(juce::MouseCursor::NormalCursor);
+    } else if (hoveredVoviousHandle != VoviousHandle::None) {
+        setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+    } else if (hoveredTransitionIndex >= 0) {
+        setMouseCursor(juce::MouseCursor::UpDownResizeCursor);
+    } else if (hoveredNoteIndex >= 0 && edge != 0 && (activeTool == ToolMode::Main || activeTool == ToolMode::Timing)) {
+        setMouseCursor(juce::MouseCursor::LeftRightResizeCursor);
+    } else {
+        setMouseCursor(getActiveToolCursor());
+    }
+
+    if (hoveredNoteIndex != prevHovNote || voviousNoteIndex != prevVovNote
+        || hoveredVoviousHandle != prevVovHandle || hoveredTransitionIndex != prevTrans
+        || hoverSplitNote != prevSplitNote || (hoverSplitNote >= 0 && std::abs(hoverSplitX - prevSplitX) > 0.5f)) {
+        repaint();
+    }
+}
+
+void ToneBlobAudioProcessorEditor::mouseExit(const juce::MouseEvent&) {
+    if (dragKind != DragKind::None || paletteOpen) return;
+    hoveredNoteIndex = -1;
+    voviousNoteIndex = -1;
+    hoveredVoviousHandle = VoviousHandle::None;
+    hoveredTransitionIndex = -1;
+    hoverSplitNote = -1;
+    hoverSplitX = -1.0f;
+    repaint();
 }
 
 void ToneBlobAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
@@ -2188,6 +2507,11 @@ void ToneBlobAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
     if (toolIdx >= 0) {
         activeTool = kStripOrder[toolIdx];
         hoveredTransitionIndex = -1;
+        if (activeTool == ToolMode::Split || activeTool == ToolMode::Pan || activeTool == ToolMode::Zoom) {
+            voviousNoteIndex = -1;
+            hoveredVoviousHandle = VoviousHandle::None;
+        }
+        setMouseCursor(getActiveToolCursor());
         repaint();
         return;
     }
@@ -2224,6 +2548,62 @@ void ToneBlobAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
         dragInitViewStart = viewStartSec;
         dragInitViewMinMidi = viewMinMidi;
         return;
+    }
+
+    // Vovious-style On-Note Hover Handles & Buttons (highest priority when hovering a note overlay)
+    if (activeTool != ToolMode::Split && activeTool != ToolMode::Pan && activeTool != ToolMode::Zoom
+        && voviousNoteIndex >= 0 && static_cast<size_t>(voviousNoteIndex) < src->detectedNotes.size()) {
+        bool insideZone = false;
+        const auto vh = hitTestVoviousHandle(e.position, src->detectedNotes[static_cast<size_t>(voviousNoteIndex)],
+                                             sr, plot, insideZone);
+        if (vh != VoviousHandle::None) {
+            auto& b = src->detectedNotes[static_cast<size_t>(voviousNoteIndex)];
+            selectedNoteIndices.clear();
+            selectedNoteIndices.insert(voviousNoteIndex);
+            primarySelectedIndex = voviousNoteIndex;
+
+            if (vh == VoviousHandle::BtnAudition) {
+                auditionNoteAt(voviousNoteIndex);
+                repaint();
+                return;
+            }
+            if (vh == VoviousHandle::BtnReset) {
+                pushUndo();
+                b.targetMidi = b.origMidi;
+                b.startSample = b.origStartSample;
+                b.endSample = b.origEndSample;
+                b.driftPct = 100.0f;
+                b.modulationPct = 100.0f;
+                b.formantShift = 0.0f;
+                b.gainDb = 0.0f;
+                b.attackPct = 100.0f;
+                b.transitionMs = 20.0f;
+                b.transitionSmoothPct = 50.0f;
+                b.vibEnabled = false;
+                b.customCurve.clear();
+                syncNotesToAudio();
+                auditionNoteAt(voviousNoteIndex);
+                repaint();
+                return;
+            }
+
+            pushUndo();
+            dragInitNotes = src->detectedNotes;
+            dragInitStartSample = b.startSample;
+            dragInitEndSample = b.endSample;
+            dragNoteIndex = voviousNoteIndex;
+            activeVoviousHandle = vh;
+            if (vh == VoviousHandle::DriftTopL) { dragKind = DragKind::NoteDrift; dragInitVal = b.driftPct; }
+            else if (vh == VoviousHandle::GainTopC) { dragKind = DragKind::NoteAmp; dragInitVal = b.gainDb; }
+            else if (vh == VoviousHandle::FormantTopR) { dragKind = DragKind::NoteFormant; dragInitVal = b.formantShift; }
+            else if (vh == VoviousHandle::TrimL) { dragKind = DragKind::NoteResizeLeft; }
+            else if (vh == VoviousHandle::TrimR) { dragKind = DragKind::NoteResizeRight; }
+            else if (vh == VoviousHandle::SmoothBotL) { dragKind = DragKind::Transition; dragInitVal = b.transitionSmoothPct; }
+            else if (vh == VoviousHandle::ModBotC) { dragKind = DragKind::NoteMod; dragInitVal = b.modulationPct; }
+            else if (vh == VoviousHandle::FadeBotR) { dragKind = DragKind::NoteFade; dragInitVal = b.transitionMs; }
+            repaint();
+            return;
+        }
     }
 
     // Pitch tool golden transition arc drag
@@ -2263,6 +2643,8 @@ void ToneBlobAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
             right.startSample = splitSample;
             right.customCurve.clear();
             src->detectedNotes.insert(src->detectedNotes.begin() + hitIdx + 1, right);
+            voviousNoteIndex = -1;
+            hoveredVoviousHandle = VoviousHandle::None;
             syncNotesToAudio();
             repaint();
             return;
@@ -2441,6 +2823,11 @@ void ToneBlobAudioProcessorEditor::mouseUp(const juce::MouseEvent& e) {
         paletteOpen = false;
         paletteDragged = false;
         hoveredPaletteIndex = -1;
+        if (activeTool == ToolMode::Split || activeTool == ToolMode::Pan || activeTool == ToolMode::Zoom) {
+            voviousNoteIndex = -1;
+            hoveredVoviousHandle = VoviousHandle::None;
+        }
+        setMouseCursor(getActiveToolCursor());
         repaint();
         return;
     }
@@ -2472,8 +2859,10 @@ void ToneBlobAudioProcessorEditor::mouseUp(const juce::MouseEvent& e) {
 
     dragKind = DragKind::None;
     dragNoteIndex = -1;
+    activeVoviousHandle = VoviousHandle::None;
     dragInitNotes.clear();
     showDragTooltip = false;
+    setMouseCursor(getActiveToolCursor());
     repaint();
 }
 
@@ -2504,6 +2893,8 @@ void ToneBlobAudioProcessorEditor::mouseDoubleClick(const juce::MouseEvent& e) {
                 selectedNoteIndices.clear();
                 selectedNoteIndices.insert(static_cast<int>(i));
                 primarySelectedIndex = static_cast<int>(i);
+                voviousNoteIndex = -1;
+                hoveredVoviousHandle = VoviousHandle::None;
                 syncNotesToAudio();
                 repaint();
                 return;
@@ -2597,6 +2988,11 @@ bool ToneBlobAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
     else if (c == 'h' || c == 'H') activeTool = ToolMode::Pan;
     else if (c == 'z' || c == 'Z') activeTool = ToolMode::Zoom;
     else return false;
+    if (activeTool == ToolMode::Split || activeTool == ToolMode::Pan || activeTool == ToolMode::Zoom) {
+        voviousNoteIndex = -1;
+        hoveredVoviousHandle = VoviousHandle::None;
+    }
+    setMouseCursor(getActiveToolCursor());
     repaint();
     return true;
 }

@@ -20,6 +20,7 @@ import {
   SCALE_DEFINITIONS,
   snapMidiToScale,
 } from '../utils/musicTheory';
+import { getToolCursorCss } from '../utils/toolCursors';
 
 interface PitchCanvasProps {
   notes: PitchNote[];
@@ -1943,21 +1944,11 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
     pointerPos !== null &&
     (tool === 'pitch' || (dragRef.current && dragRef.current.kind === 'move-pitch'));
 
-  const cursorClass = showPitchBlobCursor || showTransitionCursor
-    ? 'cursor-none'
+  const canvasCursor = showPitchBlobCursor || showTransitionCursor
+    ? 'none'
     : hoveredNode
-      ? 'cursor-ns-resize'
-      : tool === 'pan'
-        ? 'cursor-grab active:cursor-grabbing'
-        : tool === 'zoom'
-          ? 'cursor-zoom-in'
-          : tool === 'split' || tool === 'draw'
-            ? 'cursor-crosshair'
-            : tool === 'timing' || tool === 'fade'
-              ? 'cursor-ew-resize'
-              : tool === 'formant' || tool === 'amplitude' || tool === 'modulation' || tool === 'drift'
-                ? 'cursor-ns-resize'
-                : 'cursor-default';
+      ? 'ns-resize'
+      : getToolCursorCss(tool);
 
   return (
     <div
@@ -1968,8 +1959,8 @@ export const PitchCanvas: React.FC<PitchCanvasProps> = ({
     >
       <canvas
         ref={canvasRef}
-        style={{ width: viewport.width, height: viewport.height }}
-        className={`block touch-none ${cursorClass}`}
+        style={{ width: viewport.width, height: viewport.height, cursor: canvasCursor }}
+        className="block touch-none"
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}

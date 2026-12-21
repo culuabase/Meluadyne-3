@@ -1,0 +1,61 @@
+name: Build MeLửa-dyne (ARA2 VST3 for Cubase)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build ${{ matrix.os_label }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            os_label: Windows_x64
+            generator_flag: ""
+            extra_cmake: -A x64
+            vst3_glob: build/MeLuadyne_artefacts/Release/VST3/*.vst3
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Extract plugin version
+        id: ver
+        shell: bash
+        run: |
+          VER=$(grep -Eo 'project\(MeLuadyne VERSION [0-9]+\.[0-9]+\.[0-9]+\)' vst3/CMakeLists.txt | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+')
+          if [ -z "$VER" ]; then VER="1.1.0"; fi
+          PKG_NAME="MeLuadyne_v${VER}_ARA2_VST3_${{ matrix.os_label }}"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+          echo "pkg_name=${PKG_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Building version v${VER} -> ${PKG_NAME}"
+
+      - name: Configure CMake (JUCE 7.0.12 + ARA_SDK 2.2.0)
+        run: |
+          cmake -S vst3 -B build ${{ matrix.generator_flag }} ${{ matrix.extra_cmake }} -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build VST3 (Release)
+        run: |
+          cmake --build build --config Release --parallel
+
+      - name: Package versioned folder and ZIP artifact
+        shell: bash
+        run: |
+          PKG_DIR="dist/${{ steps.ver.outputs.pkg_name }}"
+          mkdir -p "$PKG_DIR"
+          cp -r ${{ matrix.vst3_glob }} "$PKG_DIR/"
+          echo "MeLuadyne v${{ steps.ver.outputs.version }} (${{ matrix.os_label }})" > "$PKG_DIR/VERSION.txt"
+          echo "Copy *.vst3 folder inside into C:\\Program Files\\Common Files\\VST3\\ (Windows) or ~/Library/Audio/Plug-Ins/VST3/ (macOS)" >> "$PKG_DIR/VERSION.txt"
+          ls -la "$PKG_DIR"
+
+      - name: Upload ${{ steps.ver.outputs.pkg_name }}.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.ver.outputs.pkg_name }}
+          path: dist/${{ steps.ver.outputs.pkg_name }}/
+          retention-days: 30

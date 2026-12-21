@@ -15,7 +15,7 @@ export interface GeneratedVstFile {
   content: string;
 }
 
-export const LATEST_VST_VERSION = '1.1.0';
+export const LATEST_VST_VERSION = '1.1.1';
 
 function sanitizeIdentifier(raw: string): string {
   const cleaned = raw
@@ -195,7 +195,7 @@ target_link_libraries(${targetName}
 
   // Patch version badge in PluginEditor.cpp so UI matches exported config version
   const editorCpp = pluginEditorCppRaw.replace(
-    /v1\.1\.0/g,
+    /v1\.1\.1/g,
     `v${version}`
   );
 

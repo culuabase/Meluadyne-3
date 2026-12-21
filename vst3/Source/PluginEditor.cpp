@@ -514,7 +514,7 @@ void ToneBlobAudioProcessorEditor::openMenuPopup(int menuIndex) {
         m.addItem(31, "Note Leveling Macro...");
         m.addItem(32, "Tail Vibrato Generator...");
     } else {
-        m.addItem(40, "MeLuadyne v1.1.0 (ARA2 VST3)", false);
+        m.addItem(40, "MeLuadyne v1.1.1 (ARA2 VST3)", false);
         m.addSeparator();
         m.addItem(41, "Right-click hold + drag: Tool Palette", false);
         m.addItem(42, "Double-click note: Snap to Scale", false);
@@ -1100,7 +1100,7 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
     g.drawText("studio", getWidth() - 90, 0, 42, static_cast<int>(kMenuBarH), juce::Justification::centredLeft);
     g.setColour(isClassic ? juce::Colour(0xff727885) : juce::Colour(0xff6b7280));
     g.setFont(juce::Font(9.5f, juce::Font::plain));
-    g.drawText("v1.1.0", getWidth() - 48, 0, 40, static_cast<int>(kMenuBarH), juce::Justification::centredRight);
+    g.drawText("v1.1.1", getWidth() - 48, 0, 40, static_cast<int>(kMenuBarH), juce::Justification::centredRight);
 
     // 2. Main Toolbar (42px)
     g.setColour(isClassic ? juce::Colour(0xffd0d2d7) : juce::Colour(0xff1a1c21));
@@ -1525,7 +1525,7 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
     } else if (src->isAnalyzing) {
         g.setColour(isClassic ? juce::Colour(0xff525866) : juce::Colour(0xff8b92a1));
         g.setFont(juce::Font(13.0f, juce::Font::plain));
-        g.drawText(juce::String::fromUTF8("\xc4\x90ang ph\xc3\xa2n t\xc3\xad" "ch cao \xc4\x91\xe1\xbb\x99 vocal..."),
+        g.drawText(juce::String::fromUTF8("\xc4\x90" "ang ph\xc3\xa2n t\xc3\xad" "ch cao \xc4\x91\xe1\xbb\x99 vocal..."),
                    plot.toNearestInt(), juce::Justification::centred);
     } else if (!src->detectedNotes.empty()) {
         const auto& notes = src->detectedNotes;

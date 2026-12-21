@@ -388,6 +388,22 @@ export function analyzeAudioBuffer(buffer: AudioBuffer): AudioAnalysisResult {
     };
   });
 
+  // Stitch overlapping or closely spaced syllables (<= 160ms) so notes stay connected like Melodyne
+  for (let i = 0; i + 1 < notes.length; i++) {
+    const a = notes[i];
+    const b = notes[i + 1];
+    const gap = b.start - a.end;
+    if (gap <= 0.16) {
+      const minSeam = a.start + 0.015;
+      const maxSeam = Math.max(minSeam, b.end - 0.015);
+      const seam = Math.max(minSeam, Math.min(maxSeam, (a.end + b.start) * 0.5));
+      a.end = seam;
+      a.origEnd = seam;
+      b.start = seam;
+      b.origStart = seam;
+    }
+  }
+
   // Compute global timeline waveform peaks for background reference strip
   const globalPeaks = buildWaveformPeaks(mono, sampleRate, 0, duration, 480);
 

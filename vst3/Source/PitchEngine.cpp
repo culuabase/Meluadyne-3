@@ -188,6 +188,120 @@ float OfflinePitchEngine::evaluateNoteShiftSemitones(const NoteBlob& b, float tN
     return std::clamp(desiredMidi - (b.origMidi + origDelta), -24.0f, 24.0f);
 }
 
+void OfflinePitchEngine::stitchConnectedNotes(std::vector<NoteBlob>& blobs, double sampleRate, bool syncOrigBounds) noexcept {
+    if (blobs.size() < 2) return;
+    const double sr = std::max(8000.0, sampleRate);
+    std::sort(blobs.begin(), blobs.end(), [](const NoteBlob& a, const NoteBlob& b) {
+        return a.startSample < b.startSample;
+    });
+
+    // Bridge overlapping or closely spaced syllables (<= 160ms) so notes sit flush edge-to-edge without micro-gaps!
+    constexpr double kBridgeGapSec = 0.16;
+    for (size_t i = 0; i + 1 < blobs.size(); ++i) {
+        auto& a = blobs[i];
+        auto& b = blobs[i + 1];
+        if (a.endSample <= a.startSample) a.endSample = a.startSample + 64;
+        if (b.endSample <= b.startSample) b.endSample = b.startSample + 64;
+        const double gapSec = static_cast<double>(b.startSample - a.endSample) / sr;
+        if (gapSec <= kBridgeGapSec) {
+            int64_t seam = a.endSample + (b.startSample - a.endSample) / 2;
+            seam = std::clamp(seam, a.startSample + 64, std::max(a.startSample + 64, b.endSample - 64));
+            a.endSample = seam;
+            b.startSample = seam;
+            if (syncOrigBounds) {
+                a.origEndSample = seam;
+                b.origStartSample = seam;
+            }
+        }
+    }
+}
+
+void OfflinePitchEngine::evaluateClipCorrectionAt(const std::vector<NoteBlob>& notes, int64_t samplePos, double sampleRate,
+                                                  float& outShift, float& outFormant, float& outGain) noexcept {
+    outShift = 0.0f;
+    outFormant = 0.0f;
+    outGain = 0.0f;
+    if (notes.empty()) return;
+
+    const double sr = std::max(8000.0, sampleRate);
+    constexpr double kPhraseBridgeSec = 0.42;
+    constexpr double kSilenceTaperSec = 0.08;
+
+    auto evalEdge = [&](size_t idx, float tNorm, float& s, float& f, float& g) noexcept {
+        const auto& blob = notes[idx];
+        const auto* prev = idx > 0 ? &notes[idx - 1] : nullptr;
+        const auto* next = idx + 1 < notes.size() ? &notes[idx + 1] : nullptr;
+        s = evaluateNoteShiftSemitones(blob, tNorm, sr, prev, next);
+        f = blob.formantShift;
+        g = blob.gainDb;
+    };
+
+    // Before first note: gentle fade-in ramp from 0 into first note's onset
+    if (samplePos < notes.front().startSample) {
+        const double distSec = static_cast<double>(notes.front().startSample - samplePos) / sr;
+        if (distSec <= kSilenceTaperSec) {
+            float s1, f1, g1;
+            evalEdge(0, 0.0f, s1, f1, g1);
+            const float w = 0.5f * (1.0f + std::cos(static_cast<float>(distSec / kSilenceTaperSec) * kPi));
+            outShift = s1 * w;
+            outFormant = f1 * w;
+            outGain = g1 * w;
+        }
+        return;
+    }
+
+    for (size_t i = 0; i < notes.size(); ++i) {
+        const auto& blob = notes[i];
+        if (samplePos >= blob.startSample && samplePos <= blob.endSample) {
+            const float span = static_cast<float>(std::max<int64_t>(1, blob.endSample - blob.startSample));
+            const float tNorm = std::clamp(static_cast<float>(samplePos - blob.startSample) / span, 0.0f, 1.0f);
+            evalEdge(i, tNorm, outShift, outFormant, outGain);
+            return;
+        }
+        if (i + 1 < notes.size() && samplePos > blob.endSample && samplePos < notes[i + 1].startSample) {
+            const int64_t gapSamples = std::max<int64_t>(1, notes[i + 1].startSample - blob.endSample);
+            const double gapSec = static_cast<double>(gapSamples) / sr;
+            if (gapSec <= kPhraseBridgeSec) {
+                // Smooth cosine glide across phrase gap — never slams shift/formant/gain back to 0!
+                float s0, f0, g0, s1, f1, g1;
+                evalEdge(i, 1.0f, s0, f0, g0);
+                evalEdge(i + 1, 0.0f, s1, f1, g1);
+                const float u = std::clamp(static_cast<float>(samplePos - blob.endSample) / static_cast<float>(gapSamples), 0.0f, 1.0f);
+                const float w = 0.5f - 0.5f * std::cos(u * kPi);
+                outShift = s0 + (s1 - s0) * w;
+                outFormant = f0 + (f1 - f0) * w;
+                outGain = g0 + (g1 - g0) * w;
+            } else {
+                const double distPrev = static_cast<double>(samplePos - blob.endSample) / sr;
+                const double distNext = static_cast<double>(notes[i + 1].startSample - samplePos) / sr;
+                if (distPrev <= kSilenceTaperSec) {
+                    float s0, f0, g0;
+                    evalEdge(i, 1.0f, s0, f0, g0);
+                    const float w = 0.5f * (1.0f + std::cos(static_cast<float>(distPrev / kSilenceTaperSec) * kPi));
+                    outShift = s0 * w; outFormant = f0 * w; outGain = g0 * w;
+                } else if (distNext <= kSilenceTaperSec) {
+                    float s1, f1, g1;
+                    evalEdge(i + 1, 0.0f, s1, f1, g1);
+                    const float w = 0.5f * (1.0f + std::cos(static_cast<float>(distNext / kSilenceTaperSec) * kPi));
+                    outShift = s1 * w; outFormant = f1 * w; outGain = g1 * w;
+                }
+            }
+            return;
+        }
+    }
+
+    // After last note: gentle fade-out taper back to 0
+    const double tailSec = static_cast<double>(samplePos - notes.back().endSample) / sr;
+    if (tailSec >= 0.0 && tailSec <= kSilenceTaperSec) {
+        float s0, f0, g0;
+        evalEdge(notes.size() - 1, 1.0f, s0, f0, g0);
+        const float w = 0.5f * (1.0f + std::cos(static_cast<float>(tailSec / kSilenceTaperSec) * kPi));
+        outShift = s0 * w;
+        outFormant = f0 * w;
+        outGain = g0 * w;
+    }
+}
+
 float OfflinePitchEngine::detectYinLinear(const float* data, int windowSize, double sampleRate, std::vector<float>& cmndf) {
     const int minLag = std::max(2, static_cast<int>(sampleRate / 1000.0));
     const int maxLag = std::min(windowSize / 2 - 1, static_cast<int>(sampleRate / 75.0));
@@ -298,7 +412,7 @@ std::vector<NoteBlob> OfflinePitchEngine::analyzeOfflineClip(const float* sample
     int gapCount = 0;
 
     auto commit = [&]() {
-        if (current.size() >= 9) {
+        if (current.size() >= 6) {
             const size_t tStart = std::min(current.size() - 1, static_cast<size_t>(current.size() * 0.14f));
             const size_t tEnd = std::max(tStart + 1, static_cast<size_t>(current.size() * 0.88f));
             std::vector<float> stableMidis;
@@ -385,22 +499,24 @@ std::vector<NoteBlob> OfflinePitchEngine::analyzeOfflineClip(const float* sample
                 }
             }
         } else if (!current.empty()) {
-            if (++gapCount > 6) commit();
+            if (++gapCount > 8) commit();
         }
     }
     commit();
 
-    std::sort(blobs.begin(), blobs.end(), [](const NoteBlob& a, const NoteBlob& b) {
-        return a.startSample < b.startSample;
-    });
+    stitchConnectedNotes(blobs, sampleRate, true);
     return blobs;
 }
 
 void OfflinePitchEngine::prepare(double sampleRate, int /*maxBlockSize*/) {
     sr = sampleRate > 8000.0 ? sampleRate : 44100.0;
-    grainSize = static_cast<int>(std::clamp(sr * 0.044, 512.0, 2048.0));
+    grainSize = static_cast<int>(std::clamp(sr * 0.028, 512.0, 1536.0));
+    grainSize = std::max(512, (grainSize / 4) * 4);
     hopSize = std::max(128, grainSize / 4);
-    ringSize = std::max(8192, grainSize * 6);
+    const int maxAlignShift = std::min(static_cast<int>(sr * 0.004), hopSize);
+    fixedCenterLag = grainSize + maxAlignShift + 8;
+    fixedDryDelay = fixedCenterLag + grainSize / 2;
+    ringSize = std::max(8192, fixedDryDelay + grainSize * 3);
 
     inputRing.assign(static_cast<size_t>(ringSize), 0.0f);
     outputRing.assign(static_cast<size_t>(ringSize), 0.0f);
@@ -574,16 +690,17 @@ void OfflinePitchEngine::process(float* buffer, int numSamples, const PitchParam
     const bool fastBypass = !needPitch && smoothedWetMix < 0.001f && std::abs(smoothedShiftSemitones) < 0.02f;
 
     if (fastBypass) {
-        // Keep inputRing warm for instant click-free pitch onset while avoiding all grain CPU work!
+        // Output delay-matched dry sample so entering/exiting pitch shifting has ZERO time jump or stutter!
         for (int i = 0; i < numSamples; ++i) {
-            const float dry = buffer[i];
-            inputRing[static_cast<size_t>(writePos)] = dry;
+            const float inDry = buffer[i];
+            inputRing[static_cast<size_t>(writePos)] = inDry;
+            const float dryDelayed = inputRing[static_cast<size_t>((writePos - fixedDryDelay + ringSize) % ringSize)];
             outputRing[static_cast<size_t>(writePos)] = 0.0f;
             normRing[static_cast<size_t>(writePos)] = 0.0f;
             smoothedGainLin += (targetGainLin - smoothedGainLin) * 0.008f;
             smoothedWetMix = 0.0f;
             smoothedShiftSemitones = 0.0f;
-            float out = dry * smoothedGainLin;
+            float out = dryDelayed * smoothedGainLin;
             if (!std::isfinite(out)) out = 0.0f;
             buffer[i] = std::clamp(out, -1.5f, 1.5f);
             writePos = (writePos + 1) % ringSize;
@@ -592,8 +709,9 @@ void OfflinePitchEngine::process(float* buffer, int numSamples, const PitchParam
     }
 
     for (int i = 0; i < numSamples; ++i) {
-        const float dry = buffer[i];
-        inputRing[static_cast<size_t>(writePos)] = dry;
+        const float inDry = buffer[i];
+        inputRing[static_cast<size_t>(writePos)] = inDry;
+        const float dryDelayed = inputRing[static_cast<size_t>((writePos - fixedDryDelay + ringSize) % ringSize)];
 
         if (++hopCounter >= hopSize) {
             hopCounter = 0;
@@ -621,17 +739,19 @@ void OfflinePitchEngine::process(float* buffer, int numSamples, const PitchParam
 
             const float clampedShift = std::clamp(smoothedShiftSemitones, -24.0f, 24.0f);
             const float pitchRatio = std::pow(2.0f, clampedShift / 12.0f);
-            const int maxAlignShift = std::min(static_cast<int>(sr * 0.005), hopSize);
-            const int causalMargin = static_cast<int>(static_cast<float>(grainSize) * 0.5f * std::max(1.0f, pitchRatio)) + maxAlignShift + 4;
-            const int nominalCenter = (writePos - std::min(causalMargin, ringSize / 2) + ringSize) % ringSize;
+            const int maxAlignShift = std::min(static_cast<int>(sr * 0.004), hopSize);
+            // Constant fixedCenterLag ensures wet grains stay sample-locked to dryDelayed at every pitchRatio!
+            const int nominalCenter = (writePos - fixedCenterLag + ringSize) % ringSize;
             const int outBase = writePos;
             const int alignedOff = (std::abs(clampedShift) >= 0.08f)
                 ? findAlignedGrainOffset(nominalCenter, outBase, pitchRatio, maxAlignShift)
                 : 0;
             const int srcCenter = (nominalCenter + alignedOff + ringSize) % ringSize;
+            const float maxSafeAhead = static_cast<float>(std::max(0, fixedCenterLag - alignedOff - 8));
+            const float halfG = static_cast<float>(grainSize) * 0.5f;
 
             for (int g = 0; g < grainSize; ++g) {
-                const float srcOff = (static_cast<float>(g) - static_cast<float>(grainSize) * 0.5f) * pitchRatio;
+                const float srcOff = std::min((static_cast<float>(g) - halfG) * pitchRatio, maxSafeAhead);
                 const float sample = sampleRingCubic(inputRing.data(), static_cast<float>(srcCenter) + srcOff);
                 const float w = grainWindow[static_cast<size_t>(g)];
                 const int dst = (outBase + g) % ringSize;
@@ -642,7 +762,7 @@ void OfflinePitchEngine::process(float* buffer, int numSamples, const PitchParam
 
         const int readPos = writePos;
         const float nrm = normRing[static_cast<size_t>(readPos)];
-        float wet = nrm > 0.35f ? outputRing[static_cast<size_t>(readPos)] / nrm : dry;
+        float wet = nrm > 0.35f ? outputRing[static_cast<size_t>(readPos)] / nrm : dryDelayed;
         outputRing[static_cast<size_t>(readPos)] = 0.0f;
         normRing[static_cast<size_t>(readPos)] = 0.0f;
 
@@ -670,7 +790,7 @@ void OfflinePitchEngine::process(float* buffer, int numSamples, const PitchParam
         smoothedGainLin += (targetGainLin - smoothedGainLin) * 0.008f;
         smoothedWetMix += (desiredWet - smoothedWetMix) * 0.008f;
 
-        float out = (dry * (1.0f - smoothedWetMix) + wet * smoothedWetMix) * smoothedGainLin;
+        float out = (dryDelayed * (1.0f - smoothedWetMix) + wet * smoothedWetMix) * smoothedGainLin;
         if (!std::isfinite(out)) out = 0.0f;
         buffer[i] = std::clamp(out, -1.5f, 1.5f);
         writePos = (writePos + 1) % ringSize;

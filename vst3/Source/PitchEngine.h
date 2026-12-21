@@ -75,6 +75,9 @@ public:
                  float overrideFormant = 0.0f, float overrideGainDb = 0.0f);
 
     static std::vector<NoteBlob> analyzeOfflineClip(const float* samples, int64_t numSamples, double sampleRate);
+    static void stitchConnectedNotes(std::vector<NoteBlob>& blobs, double sampleRate, bool syncOrigBounds = true) noexcept;
+    static void evaluateClipCorrectionAt(const std::vector<NoteBlob>& notes, int64_t samplePos, double sampleRate,
+                                         float& outShift, float& outFormant, float& outGain) noexcept;
 
     // Evaluates edited pitch (absolute MIDI) & shift (semitones) at normalized note time t [0..1]
     static float evaluateTailVibrato(const NoteBlob& b, float tNorm, double sampleRate) noexcept;
@@ -115,6 +118,8 @@ private:
     int ringSize = 8192;
     int grainSize = 1024;
     int hopSize = 256;
+    int fixedCenterLag = 1224;
+    int fixedDryDelay = 1736;
     int hopCounter = 0;
     int historyPos = 0;
 

@@ -17,7 +17,7 @@ export const VstExportModal: React.FC<VstExportModalProps> = ({ open, onClose })
     pluginName: 'MeLửa-dyne',
     manufacturer: 'LocalAudio',
     manufacturerCode: 'LocA',
-    pluginCode: 'ML16',
+    pluginCode: 'ML17',
     version: loadSavedVstVersion(),
     sampleRateDefault: 48000,
     includeFormant: true,

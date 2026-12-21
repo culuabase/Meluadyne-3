@@ -141,6 +141,7 @@ bool ToneBlobARAAudioSource::readStateFromStream(juce::ARAInputStream& stream) {
         loaded.push_back(std::move(b));
     }
     detectedNotes = std::move(loaded);
+    toneblob::OfflinePitchEngine::stitchConnectedNotes(detectedNotes, getSampleRate(), false);
     isAnalyzed = true;
     publishNotesSnapshot();
     return true;
@@ -342,31 +343,23 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
 
             if (!gotAudio) continue;
 
-            float noteShift = 0.0f;
-            float noteFormant = 0.0f;
-            float noteGain = 0.0f;
-
-            if (tbSrc != nullptr && cachedNotes != nullptr && !localParams.bypassed) {
-                const auto& notes = *cachedNotes;
-                const int64_t midSample = srcSamplePos + count / 2;
-                for (size_t ni = 0; ni < notes.size(); ++ni) {
-                    const auto& blob = notes[ni];
-                    if (midSample >= blob.startSample && midSample <= blob.endSample) {
-                        const float span = static_cast<float>(std::max<int64_t>(1, blob.endSample - blob.startSample));
-                        const float tNorm = std::clamp(static_cast<float>(midSample - blob.startSample) / span, 0.0f, 1.0f);
-                        const auto* prev = ni > 0 ? &notes[ni - 1] : nullptr;
-                        const auto* next = ni + 1 < notes.size() ? &notes[ni + 1] : nullptr;
-                        noteShift = toneblob::OfflinePitchEngine::evaluateNoteShiftSemitones(blob, tNorm, srcSr, prev, next);
-                        noteFormant = blob.formantShift;
-                        noteGain = blob.gainDb;
-                        break;
-                    }
+            // Process in smooth 128-sample (~2.6ms) sub-blocks with seamless cross-gap interpolation
+            // so pitch/formant/gain glide smoothly across every note seam instead of jumping or dropping to 0!
+            constexpr int kSubBlock = 128;
+            float* regPtr = tempRegionBuffer.getWritePointer(0);
+            for (int off = 0; off < count; off += kSubBlock) {
+                const int subLen = std::min(kSubBlock, count - off);
+                float noteShift = 0.0f;
+                float noteFormant = 0.0f;
+                float noteGain = 0.0f;
+                if (tbSrc != nullptr && cachedNotes != nullptr && !localParams.bypassed) {
+                    const int64_t subMid = srcSamplePos + off + subLen / 2;
+                    toneblob::OfflinePitchEngine::evaluateClipCorrectionAt(*cachedNotes, subMid, srcSr,
+                                                                           noteShift, noteFormant, noteGain);
                 }
+                pitchEngine.process(regPtr + off, subLen, localParams,
+                                    true, noteShift, noteFormant, noteGain);
             }
-
-            // Always use override shift in ARA mode so gaps/breaths stay pristine dry audio!
-            pitchEngine.process(tempRegionBuffer.getWritePointer(0), count, localParams,
-                                true, noteShift, noteFormant, noteGain);
 
             for (int ch = 0; ch < buffer.getNumChannels(); ++ch) {
                 buffer.addFrom(ch, dstOffset, tempRegionBuffer, 0, 0, count);
@@ -464,35 +457,25 @@ bool ToneBlobARAPlaybackRenderer::processBlock(juce::AudioBuffer<float>& buffer,
                         dst[i] *= env;
                     }
 
-                    float useShift = auditionShift;
-                    float useFormant = auditionFormant;
-                    float useGain = auditionGainDb;
                     if (activeAuditionMode == 2) {
                         activeSource->previewPlayheadSample.store(auditionCursor, std::memory_order_relaxed);
-                        useShift = 0.0f;
-                        useFormant = 0.0f;
-                        useGain = 0.0f;
-                        if (cachedNotes != nullptr && !localParams.bypassed) {
-                            const auto& notes = *cachedNotes;
-                            const double srcSr = activeSource->getCachedAudioSampleRate();
-                            const int64_t midSample = auditionCursor + avail / 2;
-                            for (size_t ni = 0; ni < notes.size(); ++ni) {
-                                const auto& blob = notes[ni];
-                                if (midSample >= blob.startSample && midSample <= blob.endSample) {
-                                    const float span = static_cast<float>(std::max<int64_t>(1, blob.endSample - blob.startSample));
-                                    const float tNorm = std::clamp(static_cast<float>(midSample - blob.startSample) / span, 0.0f, 1.0f);
-                                    const auto* prev = ni > 0 ? &notes[ni - 1] : nullptr;
-                                    const auto* next = ni + 1 < notes.size() ? &notes[ni + 1] : nullptr;
-                                    useShift = toneblob::OfflinePitchEngine::evaluateNoteShiftSemitones(blob, tNorm, srcSr, prev, next);
-                                    useFormant = blob.formantShift;
-                                    useGain = blob.gainDb;
-                                    break;
-                                }
+                        const double srcSr = activeSource->getCachedAudioSampleRate();
+                        constexpr int kSubBlock = 128;
+                        for (int off = 0; off < avail; off += kSubBlock) {
+                            const int subLen = std::min(kSubBlock, avail - off);
+                            float useShift = 0.0f;
+                            float useFormant = 0.0f;
+                            float useGain = 0.0f;
+                            if (cachedNotes != nullptr && !localParams.bypassed) {
+                                const int64_t subMid = auditionCursor + off + subLen / 2;
+                                toneblob::OfflinePitchEngine::evaluateClipCorrectionAt(*cachedNotes, subMid, srcSr,
+                                                                                       useShift, useFormant, useGain);
                             }
+                            auditionEngine.process(dst + off, subLen, localParams, true, useShift, useFormant, useGain);
                         }
+                    } else {
+                        auditionEngine.process(dst, avail, localParams, true, auditionShift, auditionFormant, auditionGainDb);
                     }
-
-                    auditionEngine.process(dst, avail, localParams, true, useShift, useFormant, useGain);
                     lastAuditionSample = dst[avail - 1];
 
                     for (int ch = 0; ch < buffer.getNumChannels(); ++ch) {

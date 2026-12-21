@@ -105,7 +105,9 @@ private:
     juce::Rectangle<float> getToolButtonRect(int index) const noexcept;
     juce::Rectangle<float> getModeToggleRect(int index) const noexcept;
     juce::Rectangle<float> getTrackToggleRect() const noexcept;
+    juce::Rectangle<float> getPlayToggleRect() const noexcept;
     juce::Rectangle<float> getMacroBtnRect(int index) const noexcept;
+    void auditionNoteAt(int index) const noexcept;
     int hitTestToolStrip(juce::Point<float> pt) const noexcept;
     int hitTestTransitionArc(juce::Point<float> pt, const std::vector<toneblob::NoteBlob>& notes,
                              const juce::Rectangle<float>& plot, double sr) const noexcept;
@@ -206,8 +208,9 @@ private:
     std::vector<std::vector<toneblob::NoteBlob>> undoStack;
     std::vector<std::vector<toneblob::NoteBlob>> redoStack;
 
-    // Remembered host BPM
+    // Remembered host BPM & audition dedupe
     double hostBpm = 120.0;
+    float lastAuditionMidi = -999.0f;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(ToneBlobAudioProcessorEditor)
 };

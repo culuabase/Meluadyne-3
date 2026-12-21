@@ -344,6 +344,21 @@ juce::Rectangle<float> ToneBlobAudioProcessorEditor::getTrackToggleRect() const 
     return { 8.0f, kMenuBarH + 8.0f, 26.0f, 26.0f };
 }
 
+juce::Rectangle<float> ToneBlobAudioProcessorEditor::getPlayToggleRect() const noexcept {
+    return { 242.0f, kMenuBarH + 8.0f, 26.0f, 26.0f };
+}
+
+void ToneBlobAudioProcessorEditor::auditionNoteAt(int index) const noexcept {
+    auto* src = getPrimaryARASource();
+    if (src == nullptr || index < 0 || static_cast<size_t>(index) >= src->detectedNotes.size()) return;
+    const auto& b = src->detectedNotes[static_cast<size_t>(index)];
+    if (b.endSample <= b.startSample) return;
+    const float shift = isBypassed ? 0.0f : std::clamp(b.targetMidi - b.origMidi, -24.0f, 24.0f);
+    const float formant = isBypassed ? 0.0f : b.formantShift;
+    const float gain = isBypassed ? 0.0f : b.gainDb;
+    src->triggerNoteAudition(b.startSample, b.endSample, shift, formant, gain);
+}
+
 juce::Rectangle<float> ToneBlobAudioProcessorEditor::getModeToggleRect(int index) const noexcept {
     return { modeStripX + static_cast<float>(index) * 26.0f, kMenuBarH + 8.0f, 26.0f, 26.0f };
 }
@@ -441,12 +456,12 @@ void ToneBlobAudioProcessorEditor::fitViewToClip() noexcept {
         lo = std::min(lo, std::min(b.origMidi, b.targetMidi));
         hi = std::max(hi, std::max(b.origMidi, b.targetMidi));
     }
-    viewMinMidi = std::max(kMinMidiLimit, std::floor(lo - 4.0f));
-    viewMaxMidi = std::min(kMaxMidiLimit, std::ceil(hi + 4.0f));
-    if (viewMaxMidi - viewMinMidi < 16.0f) {
+    viewMinMidi = std::max(kMinMidiLimit, std::floor(lo - 2.5f));
+    viewMaxMidi = std::min(kMaxMidiLimit, std::ceil(hi + 2.5f));
+    if (viewMaxMidi - viewMinMidi < 12.0f) {
         const float mid = 0.5f * (viewMinMidi + viewMaxMidi);
-        viewMinMidi = std::max(kMinMidiLimit, mid - 8.0f);
-        viewMaxMidi = std::min(kMaxMidiLimit, viewMinMidi + 16.0f);
+        viewMinMidi = std::max(kMinMidiLimit, mid - 6.0f);
+        viewMaxMidi = std::min(kMaxMidiLimit, viewMinMidi + 12.0f);
     }
     const double contentSpan = std::max(3.5, lastSec - firstSec + 0.8);
     viewSpanSec = std::clamp(std::min(contentSpan, 8.5), 2.5, totalSec);
@@ -501,6 +516,7 @@ void ToneBlobAudioProcessorEditor::openMenuPopup(int menuIndex) {
         m.addItem(12, "Select All Notes");
         m.addItem(13, "Snap Notes to Scale");
         m.addItem(14, "Flatten Drift & Vibrato");
+        m.addItem(16, "Clear Custom Curve (Del)");
         m.addItem(15, "Reset All Notes to Original");
     } else if (menuIndex == 2) {
         m.addItem(20, "Melodic (Vocal)", true, true);
@@ -514,13 +530,14 @@ void ToneBlobAudioProcessorEditor::openMenuPopup(int menuIndex) {
         m.addItem(31, "Note Leveling Macro...");
         m.addItem(32, "Tail Vibrato Generator...");
     } else {
-        m.addItem(40, "MeLuadyne v1.1.1 (ARA2 VST3)", false);
+        m.addItem(40, "MeLuadyne v1.1.2 (ARA2 VST3)", false);
         m.addSeparator();
         m.addItem(41, "Right-click hold + drag: Tool Palette", false);
         m.addItem(42, "Double-click note: Snap to Scale", false);
-        m.addItem(43, "Ctrl/Cmd + Wheel: Zoom Time", false);
-        m.addItem(44, "Shift + Wheel: Scroll Horizontal", false);
-        m.addItem(45, "Pitch Tool: Drag golden arc to smooth", false);
+        m.addItem(43, "Click note: Audition Vocal Pitch", false);
+        m.addItem(44, "Ctrl/Cmd + Wheel: Zoom Time", false);
+        m.addItem(45, "Shift + Wheel: Scroll Horizontal", false);
+        m.addItem(46, "Pitch Tool: Drag golden arc to smooth", false);
     }
     m.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&menuBtns[menuIndex]), [this, params](int res) {
         auto* src = getPrimaryARASource();
@@ -555,6 +572,15 @@ void ToneBlobAudioProcessorEditor::openMenuPopup(int menuIndex) {
                 if (selectedNoteIndices.empty() || selectedNoteIndices.count(static_cast<int>(i)) > 0) {
                     src->detectedNotes[i].driftPct = 0.0f;
                     src->detectedNotes[i].modulationPct = 0.0f;
+                }
+            }
+            syncNotesToAudio();
+            repaint();
+        } else if (res == 16 && src) {
+            pushUndo();
+            for (size_t i = 0; i < src->detectedNotes.size(); ++i) {
+                if (selectedNoteIndices.empty() || selectedNoteIndices.count(static_cast<int>(i)) > 0) {
+                    src->detectedNotes[i].customCurve.clear();
                 }
             }
             syncNotesToAudio();
@@ -863,6 +889,7 @@ void ToneBlobAudioProcessorEditor::drawOrganicBlobPath(juce::Path& path, float x
                                                        float gainScale,
                                                        bool flatLeft, bool flatRight) const {
     path.clear();
+    const float effMaxHalfH = (width < 22.0f) ? std::min(maxHalfH, std::max(7.0f, width * 0.55f)) : maxHalfH;
     const int sampleCount = std::clamp(static_cast<int>(std::round(width / 4.5f)), 12, 48);
     std::vector<float> env(static_cast<size_t>(sampleCount), 4.0f);
 
@@ -882,8 +909,8 @@ void ToneBlobAudioProcessorEditor::drawOrganicBlobPath(juce::Path& path, float x
 
         const float organic = 0.88f + 0.12f * std::sin(t * kPi * 6.0f + static_cast<float>(i) * 0.45f);
         const float amp = std::clamp(raw * gainScale * organic, 0.18f, 1.06f) * edgeTaper;
-        const float minH = ((flatLeft && i == 0) || (flatRight && i == sampleCount - 1)) ? maxHalfH * 0.50f : 2.5f;
-        env[static_cast<size_t>(i)] = std::max(minH, amp * maxHalfH);
+        const float minH = ((flatLeft && i == 0) || (flatRight && i == sampleCount - 1)) ? effMaxHalfH * 0.50f : 2.5f;
+        env[static_cast<size_t>(i)] = std::max(minH, amp * effMaxHalfH);
     }
 
     std::vector<juce::Point<float>> topPts(static_cast<size_t>(sampleCount));
@@ -1100,7 +1127,7 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
     g.drawText("studio", getWidth() - 90, 0, 42, static_cast<int>(kMenuBarH), juce::Justification::centredLeft);
     g.setColour(isClassic ? juce::Colour(0xff727885) : juce::Colour(0xff6b7280));
     g.setFont(juce::Font(9.5f, juce::Font::plain));
-    g.drawText("v1.1.1", getWidth() - 48, 0, 40, static_cast<int>(kMenuBarH), juce::Justification::centredRight);
+    g.drawText("v1.1.2", getWidth() - 48, 0, 40, static_cast<int>(kMenuBarH), juce::Justification::centredRight);
 
     // 2. Main Toolbar (42px)
     g.setColour(isClassic ? juce::Colour(0xffd0d2d7) : juce::Colour(0xff1a1c21));
@@ -1125,7 +1152,7 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
         g.drawVerticalLine(static_cast<int>(tr.getX() + 10.5f), tr.getY() + 7.5f, tr.getBottom() - 7.5f);
     }
 
-    // BPM chip (synced from Cubase host)
+    // BPM chip (synced from Cubase host) + compact Phrase Play/Stop audition button
     {
         const juce::Rectangle<float> bpmRect(194.0f, kMenuBarH + 8.0f, 44.0f, 26.0f);
         if (bpmRect.getRight() < modeStripX - 4.0f || (!showModeStrip && bpmRect.getRight() < toolStripX - 4.0f)) {
@@ -1136,6 +1163,32 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
             g.setColour(isClassic ? juce::Colour(0xff1f2329) : juce::Colour(0xffcfd4de));
             g.setFont(juce::Font(11.0f, juce::Font::plain));
             g.drawText(juce::String(static_cast<int>(std::round(hostBpm))), bpmRect.toNearestInt(), juce::Justification::centred);
+        }
+
+        const auto pr = getPlayToggleRect();
+        if (pr.getRight() < modeStripX - 4.0f || (!showModeStrip && pr.getRight() < toolStripX - 4.0f)) {
+            const bool isPreviewPlaying = (src != nullptr && src->auditionActiveFlag.load(std::memory_order_relaxed)
+                && src->auditionMode.load(std::memory_order_relaxed) == 2);
+            g.setColour(isPreviewPlaying
+                ? juce::Colour(0xffe67e32)
+                : (isClassic ? juce::Colour(0xffdcdee2) : juce::Colour(0xff20232a)));
+            g.fillRoundedRectangle(pr, 2.0f);
+            g.setColour(isPreviewPlaying
+                ? juce::Colour(0xffa94e16)
+                : (isClassic ? juce::Colour(0xff9fa3ab) : juce::Colour(0xff2f3440)));
+            g.drawRoundedRectangle(pr, 2.0f, 1.0f);
+            g.setColour(isPreviewPlaying
+                ? juce::Colours::white
+                : (isClassic ? juce::Colour(0xff22252b) : juce::Colour(0xffcfd4de)));
+            const float pcx = pr.getCentreX();
+            const float pcy = pr.getCentreY();
+            if (isPreviewPlaying) {
+                g.fillRect(pcx - 4.0f, pcy - 4.0f, 8.0f, 8.0f);
+            } else {
+                juce::Path tri;
+                tri.addTriangle(pcx - 3.5f, pcy - 5.0f, pcx + 5.0f, pcy, pcx - 3.5f, pcy + 5.0f);
+                g.fillPath(tri);
+            }
         }
     }
 
@@ -1459,23 +1512,26 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
                 : (isClassic ? juce::Colour(0xffa9aeb8) : juce::Colour(0xff2c313c)));
             g.drawRect(box, isRoot ? 1.1f : 0.7f);
 
-            if (laneH >= 11.5f) {
+            if (laneH >= 7.0f) {
                 const juce::String rowLabel = isRoot ? (juce::String(kNoteNames[pc]) + " " + shortScale) : juce::String(kNoteNames[pc]);
                 g.setColour(isRoot
                     ? (isClassic ? juce::Colour(0xff121418) : juce::Colours::white)
                     : (inScale
-                        ? (isClassic ? juce::Colour(0xff434853) : juce::Colour(0xffb4bac6))
-                        : (isClassic ? juce::Colour(0xff757b87) : juce::Colour(0xff5c6372))));
-                g.setFont(juce::Font(std::clamp(laneH * 0.56f, 8.5f, 10.5f), isRoot ? juce::Font::bold : juce::Font::plain));
-                g.drawText(rowLabel, box.withTrimmedRight(11.0f).toNearestInt(), juce::Justification::centred);
+                        ? (isClassic ? juce::Colour(0xff3d424d) : juce::Colour(0xffb4bac6))
+                        : (isClassic ? juce::Colour(0xff6b717d) : juce::Colour(0xff5c6372))));
+                g.setFont(juce::Font(std::clamp(laneH * 0.66f, 6.8f, 10.5f), isRoot ? juce::Font::bold : juce::Font::plain));
+                const float trimR = (laneH >= 11.5f) ? 11.0f : 2.0f;
+                g.drawText(rowLabel, box.withTrimmedRight(trimR).toNearestInt(), juce::Justification::centred);
 
-                // Subtle up/down stepper arrows matching PitchCanvas.tsx
-                const float ax = box.getRight() - 6.5f;
-                juce::Path tri;
-                tri.addTriangle(ax, yCenter - 3.3f, ax - 2.1f, yCenter - 0.8f, ax + 2.1f, yCenter - 0.8f);
-                tri.addTriangle(ax, yCenter + 3.3f, ax - 2.1f, yCenter + 0.8f, ax + 2.1f, yCenter + 0.8f);
-                g.setColour(isClassic ? (isRoot ? juce::Colour(0xff585e6a) : juce::Colour(0xff969ba6)) : juce::Colour(0xff5d6473));
-                g.fillPath(tri);
+                if (laneH >= 11.5f) {
+                    // Subtle up/down stepper arrows matching PitchCanvas.tsx
+                    const float ax = box.getRight() - 6.5f;
+                    juce::Path tri;
+                    tri.addTriangle(ax, yCenter - 3.3f, ax - 2.1f, yCenter - 0.8f, ax + 2.1f, yCenter - 0.8f);
+                    tri.addTriangle(ax, yCenter + 3.3f, ax - 2.1f, yCenter + 0.8f, ax + 2.1f, yCenter + 0.8f);
+                    g.setColour(isClassic ? (isRoot ? juce::Colour(0xff585e6a) : juce::Colour(0xff969ba6)) : juce::Colour(0xff5d6473));
+                    g.fillPath(tri);
+                }
             }
 
             // Col 3: Octave number column
@@ -1483,11 +1539,11 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
             g.setColour(isClassic ? (isRoot ? juce::Colour(0xfff1f2f5) : juce::Colour(0xffe6e8ec))
                                   : (isRoot ? juce::Colour(0xff1d2027) : juce::Colour(0xff16181d)));
             g.fillRect(c3x, yTop, kColClefW, laneH);
-            if ((isRoot || (isChromatic && pc == 0)) && laneH >= 11.0f) {
+            if ((isRoot || (isChromatic && pc == 0)) && laneH >= 7.0f) {
                 g.setColour(isClassic ? juce::Colour(0xff2c3038) : juce::Colour(0xffd2d7e2));
-                g.setFont(juce::Font(10.0f, juce::Font::bold));
+                g.setFont(juce::Font(std::clamp(laneH * 0.68f, 7.2f, 10.0f), juce::Font::bold));
                 g.drawText(juce::String(m / 12 - 1), static_cast<int>(c3x), static_cast<int>(yTop),
-                           static_cast<int>(kColClefW), static_cast<int>(laneH), juce::Justification::centred);
+                           static_cast<int>(kColClefW), static_cast<int>(std::max(8.0f, laneH)), juce::Justification::centred);
             }
             g.setColour(isClassic ? juce::Colour(0xffbec2cb) : juce::Colour(0xff262a33));
             g.drawHorizontalLine(static_cast<int>(yTop), railW, railW + kColTuneW);
@@ -1689,13 +1745,13 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
                 arc.cubicTo(c1x, ay, c2x, by, bx, by);
 
                 g.setColour(isBypassed ? juce::Colour(0x6678a5dc)
-                                       : isTransHov ? juce::Colour(0xebffc832) : juce::Colour(0x8cffa524));
-                g.strokePath(arc, juce::PathStrokeType(isTransHov ? 8.0f : 5.2f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                                       : isTransHov ? juce::Colour(0xebffc832) : juce::Colour(0x7affb030));
+                g.strokePath(arc, juce::PathStrokeType(isTransHov ? 6.5f : 4.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
                 g.setColour(isBypassed ? juce::Colour(0xff8ec0f0)
-                                       : isTransHov ? juce::Colour(0xfffff9c4) : juce::Colour(0xffffea4a));
-                g.strokePath(arc, juce::PathStrokeType(isTransHov ? 2.5f : 1.9f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+                                       : isTransHov ? juce::Colour(0xfffff9c4) : juce::Colour(0xffffeb55));
+                g.strokePath(arc, juce::PathStrokeType(isTransHov ? 2.2f : 1.45f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 
-                const float dr = isTransHov ? 4.8f : 3.8f;
+                const float dr = isTransHov ? 4.2f : 2.9f;
                 g.setColour(isBypassed ? juce::Colour(0x8c8ec0f0)
                                        : isTransHov ? juce::Colour(0xfffff3a1) : juce::Colour(0x80ffd24b));
                 g.fillEllipse(ax - dr, ay - dr, dr * 2.0f, dr * 2.0f);
@@ -1721,7 +1777,9 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
 
                 const auto* prev = i > 0 ? &notes[i - 1] : nullptr;
                 const auto* next = i + 1 < notes.size() ? &notes[i + 1] : nullptr;
-                const bool connected = prev != nullptr && (static_cast<double>(b.startSample - prev->endSample) / sr <= 0.14);
+                const double prevGap = prev ? static_cast<double>(b.startSample - prev->endSample) / sr : 99.0;
+                const bool connected = prev != nullptr && prevGap >= -0.02 && prevGap <= 0.12
+                    && std::abs(b.targetMidi - prev->targetMidi) <= 8.0f;
                 const int steps = std::clamp(static_cast<int>(bw / 2.8f), 12, 52);
 
                 for (int s = 0; s <= steps; ++s) {
@@ -1821,8 +1879,9 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
             g.drawRect(mq, 1.0f);
         }
 
-        // Live Cubase playhead cursor
-        const int64_t phSample = src->lastPlayheadSample.load(std::memory_order_relaxed);
+        // Live playhead cursor (prefers active in-editor preview, else Cubase host playhead)
+        const int64_t prevPh = src->previewPlayheadSample.load(std::memory_order_relaxed);
+        const int64_t phSample = prevPh >= 0 ? prevPh : src->lastPlayheadSample.load(std::memory_order_relaxed);
         if (phSample >= 0) {
             const float phX = timeToScreenX(static_cast<double>(phSample) / sr, plot);
             if (phX >= plot.getX() && phX <= plot.getRight()) {
@@ -1836,7 +1895,8 @@ void ToneBlobAudioProcessorEditor::paint(juce::Graphics& g) {
 
     // Playhead pentagon cap inside timeline ruler
     if (src != nullptr) {
-        const int64_t phSample = src->lastPlayheadSample.load(std::memory_order_relaxed);
+        const int64_t prevPh = src->previewPlayheadSample.load(std::memory_order_relaxed);
+        const int64_t phSample = prevPh >= 0 ? prevPh : src->lastPlayheadSample.load(std::memory_order_relaxed);
         if (phSample >= 0) {
             const float phX = timeToScreenX(static_cast<double>(phSample) / sr, plot);
             if (phX >= plot.getX() - 6.0f && phX <= plot.getRight() + 6.0f) {
@@ -1913,7 +1973,7 @@ void ToneBlobAudioProcessorEditor::resized() {
     const float readoutW = 126.0f;
     const float macroW = 4.0f * 28.0f - 2.0f; // 110px
 
-    const float leftEnd = (w >= 920) ? 246.0f : 198.0f;
+    const float leftEnd = (w >= 960) ? 276.0f : (w >= 900 ? 246.0f : 198.0f);
     const float avail = rightLimit - leftEnd;
 
     showModeStrip = (avail >= toolStripW + macroW + modeW + 24.0f);
@@ -1998,6 +2058,33 @@ void ToneBlobAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
         resized();
         repaint();
         return;
+    }
+
+    // Play/Stop vocal phrase preview toggle (only when visible)
+    {
+        const auto pr = getPlayToggleRect();
+        const bool playVisible = (pr.getRight() < modeStripX - 4.0f || (!showModeStrip && pr.getRight() < toolStripX - 4.0f));
+        if (playVisible && pr.contains(e.position)) {
+            if (auto* psrc = getPrimaryARASource()) {
+                const bool isPrev = psrc->auditionActiveFlag.load(std::memory_order_relaxed)
+                    && psrc->auditionMode.load(std::memory_order_relaxed) == 2;
+                if (isPrev) {
+                    psrc->stopAudition();
+                } else {
+                    const double psr = std::max(8000.0, psrc->getSampleRate());
+                    const int64_t totalLen = psrc->getSampleCount();
+                    const int64_t startSamp = !psrc->detectedNotes.empty()
+                        ? std::max<int64_t>(0, std::min<int64_t>(totalLen - 1, static_cast<int64_t>(viewStartSec * psr)))
+                        : 0;
+                    const int64_t endSamp = !psrc->detectedNotes.empty()
+                        ? std::min<int64_t>(totalLen, psrc->detectedNotes.back().endSample + static_cast<int64_t>(psr * 0.2))
+                        : totalLen;
+                    psrc->triggerPhrasePreview(startSamp, endSamp);
+                }
+                repaint();
+            }
+            return;
+        }
     }
 
     // 3-Button Mode Toggle (Tuned / Bypass / # Scale Snap)
@@ -2134,6 +2221,8 @@ void ToneBlobAudioProcessorEditor::mouseDown(const juce::MouseEvent& e) {
         else if (activeTool == ToolMode::Fade) { dragKind = DragKind::NoteFade; dragInitVal = b.transitionMs; }
         else if (activeTool == ToolMode::Timing) { dragKind = DragKind::NoteTiming; }
         else { dragKind = DragKind::NotePitch; dragInitVal = b.targetMidi; }
+        lastAuditionMidi = b.targetMidi;
+        auditionNoteAt(hitIdx);
         repaint();
         return;
     }
@@ -2216,6 +2305,10 @@ void ToneBlobAudioProcessorEditor::mouseDrag(const juce::MouseEvent& e) {
             }
         }
         dragTooltipText = formatMidiLabel(b.targetMidi);
+        if (std::abs(b.targetMidi - lastAuditionMidi) >= 0.45f) {
+            lastAuditionMidi = b.targetMidi;
+            auditionNoteAt(dragNoteIndex);
+        }
     } else if (dragKind == DragKind::NoteMod) {
         b.modulationPct = std::clamp(dragInitVal + dy * 1.4f, 0.0f, 200.0f);
         dragTooltipText = "Mod " + juce::String(static_cast<int>(std::round(b.modulationPct))) + "%";
@@ -2285,6 +2378,14 @@ void ToneBlobAudioProcessorEditor::mouseUp(const juce::MouseEvent& e) {
                     if (drawStroke[i].t - kept.back().t >= 0.045f) kept.push_back(drawStroke[i]);
                 }
                 if (drawStroke.back().t > kept.back().t + 0.01f) kept.push_back(drawStroke.back());
+                // Light 1-pass smoothing so freehand curves stay musical without jagged zigzags
+                if (kept.size() >= 3) {
+                    std::vector<toneblob::CurveNode> sm = kept;
+                    for (size_t i = 1; i + 1 < kept.size(); ++i) {
+                        sm[i].offset = 0.25f * kept[i - 1].offset + 0.50f * kept[i].offset + 0.25f * kept[i + 1].offset;
+                    }
+                    kept = std::move(sm);
+                }
                 src->detectedNotes[static_cast<size_t>(dragNoteIndex)].customCurve = std::move(kept);
                 syncNotesToAudio();
             }
@@ -2315,6 +2416,7 @@ void ToneBlobAudioProcessorEditor::mouseDoubleClick(const juce::MouseEvent& e) {
         selectedNoteIndices.insert(hitIdx);
         primarySelectedIndex = hitIdx;
         syncNotesToAudio();
+        auditionNoteAt(hitIdx);
         repaint();
     }
 }
@@ -2357,6 +2459,21 @@ bool ToneBlobAudioProcessorEditor::keyPressed(const juce::KeyPress& key) {
                 repaint();
             }
             return true;
+        }
+    }
+    if (key == juce::KeyPress::deleteKey || key == juce::KeyPress::backspaceKey) {
+        if (auto* src = getPrimaryARASource()) {
+            if (!selectedNoteIndices.empty()) {
+                pushUndo();
+                for (int idx : selectedNoteIndices) {
+                    if (idx >= 0 && static_cast<size_t>(idx) < src->detectedNotes.size()) {
+                        src->detectedNotes[static_cast<size_t>(idx)].customCurve.clear();
+                    }
+                }
+                syncNotesToAudio();
+                repaint();
+                return true;
+            }
         }
     }
     const char c = static_cast<char>(key.getTextCharacter());

@@ -56,11 +56,12 @@ void ToneBlobAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce
     }
 
     if (isBoundToARA()) {
-        processBlockForARA(buffer,
-                           isNonRealtime() ? juce::AudioProcessor::Realtime::no
-                                           : juce::AudioProcessor::Realtime::yes,
-                           getPlayHead());
-        return;
+        if (processBlockForARA(buffer,
+                               isNonRealtime() ? juce::AudioProcessor::Realtime::no
+                                               : juce::AudioProcessor::Realtime::yes,
+                               getPlayHead())) {
+            return;
+        }
     }
 
     const int numSamples = buffer.getNumSamples();

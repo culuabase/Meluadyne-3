@@ -128,7 +128,7 @@ float OfflinePitchEngine::evaluateDisplayedMidi(const NoteBlob& b, float tNorm, 
     }
 
     float pitchOffset = slowDrift * (b.driftPct / 100.0f) + (origDelta - slowDrift) * (b.modulationPct / 100.0f);
-    pitchOffset = std::clamp(pitchOffset, -1.25f, 1.25f);
+    pitchOffset = std::clamp(pitchOffset, -0.95f, 0.95f);
 
     bool curveHit = false;
     const float customOff = evaluateCustomCurve(b.customCurve, ct, curveHit);
@@ -298,7 +298,7 @@ std::vector<NoteBlob> OfflinePitchEngine::analyzeOfflineClip(const float* sample
     int gapCount = 0;
 
     auto commit = [&]() {
-        if (current.size() >= 8) {
+        if (current.size() >= 9) {
             const size_t tStart = std::min(current.size() - 1, static_cast<size_t>(current.size() * 0.14f));
             const size_t tEnd = std::max(tStart + 1, static_cast<size_t>(current.size() * 0.88f));
             std::vector<float> stableMidis;
@@ -325,20 +325,20 @@ std::vector<NoteBlob> OfflinePitchEngine::analyzeOfflineClip(const float* sample
             b.envPeaks.reserve(numPts);
             for (size_t i = 0; i < numPts; ++i) {
                 const size_t idx = (i * (current.size() - 1)) / std::max<size_t>(1, numPts - 1);
-                rawContour[i] = std::clamp(current[idx].midi - b.origMidi, -1.15f, 1.15f);
-                b.envPeaks.push_back(std::clamp(current[idx].rms / maxSegRms, 0.20f, 1.0f));
+                rawContour[i] = std::clamp(current[idx].midi - b.origMidi, -0.85f, 0.85f);
+                b.envPeaks.push_back(std::clamp(current[idx].rms / maxSegRms, 0.22f, 1.0f));
             }
 
-            // Two-pass 3-tap smoothing so curve sits organically INSIDE blob without spikes
+            // Three-pass 3-tap smoothing so curve sits organically INSIDE blob without spikes
             b.contour.resize(numPts, 0.0f);
-            for (int pass = 0; pass < 2; ++pass) {
+            for (int pass = 0; pass < 3; ++pass) {
                 const std::vector<float>& srcVec = (pass == 0) ? rawContour : b.contour;
                 std::vector<float> tmp(numPts, 0.0f);
                 for (size_t i = 0; i < numPts; ++i) {
                     const float p0 = srcVec[i > 0 ? i - 1 : i];
                     const float p1 = srcVec[i];
                     const float p2 = srcVec[i + 1 < numPts ? i + 1 : i];
-                    tmp[i] = 0.22f * p0 + 0.56f * p1 + 0.22f * p2;
+                    tmp[i] = 0.24f * p0 + 0.52f * p1 + 0.24f * p2;
                 }
                 b.contour = std::move(tmp);
             }
@@ -346,7 +346,7 @@ std::vector<NoteBlob> OfflinePitchEngine::analyzeOfflineClip(const float* sample
             // Ensure contour median sits strictly at 0 relative to origMidi
             std::vector<float> cCopy = b.contour;
             const float cMed = calcMedianInPlace(cCopy);
-            for (float& v : b.contour) v = std::clamp(v - cMed, -1.15f, 1.15f);
+            for (float& v : b.contour) v = std::clamp(v - cMed, -0.85f, 0.85f);
 
             // Smooth amplitude envelope as well for clean Melodyne teardrop shape
             std::vector<float> smoothEnv(numPts, 0.5f);
